@@ -1,0 +1,32 @@
+﻿<Project Sdk="Dalamud.NET.Sdk/15.0.0">
+  <PropertyGroup>
+    <Authors>NeonGhostCinnamon</Authors>
+    <Copyright>Copyright (C) 2026 NeonGhostCinnamon</Copyright>
+    <AssemblyName>WillOLantern</AssemblyName>
+    <RootNamespace>WillOLantern</RootNamespace>
+    <Version>0.1.0</Version>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <Platforms>x64</Platforms>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <Deterministic>true</Deterministic>
+    <IsPackable>false</IsPackable>
+    <CopyLocalLockFileAssemblies>false</CopyLocalLockFileAssemblies>
+  </PropertyGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="Data\fishing_spots.json" LogicalName="fishing_spots.json" />
+    <EmbeddedResource Include="Data\fish_info.json" LogicalName="fish_info.json" />
+    <EmbeddedResource Include="Data\monster_spawns.csv" LogicalName="monster_spawns.csv" />
+    <EmbeddedResource Include="Data\monster_drops.csv" LogicalName="monster_drops.csv" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- The licences travel with the built plugin. -->
+    <Content Include="Nunito-Black.ttf;Nunito-OFL.txt" CopyToOutputDirectory="PreserveNewest" />
+    <!-- Dalamud shows images\icon.png beside the DLL in the plugin list. -->
+    <Content Include="images\icon.png;images\discord.png" CopyToOutputDirectory="PreserveNewest" />
+    <!-- A second copy for the settings header: packaging leaves images\icon.png out of the zip. -->
+    <Content Include="images\icon.png" Link="images\logo.png" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="LICENSE.md;THIRD-PARTY-NOTICES.md;licenses\*" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

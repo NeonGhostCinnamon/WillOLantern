@@ -1,0 +1,24 @@
+# Third-party notices
+
+Will-o-Lantern, Copyright (C) 2026 NeonGhostCinnamon.
+
+Will-o-Lantern is licensed under the GNU Affero General Public License v3 (see LICENSE.md),
+because it includes data from projects under that licence and the GPL v3.
+
+| Included file | Source | Licence | Changes made |
+| --- | --- | --- | --- |
+| Data/fishing_spots.json | WahTools (https://puni.sh/api/repository/wah), via the WahToolsCinnamon copy of its `Data/Feesh/stands.json` | AGPL-3.0 (LICENSE.md) | Kept only each spot's id, name, territory, first position and the facing there. |
+| Data/fish_info.json | WahTools, via the WahToolsCinnamon copy of its `Data/Feesh/fish.json` | AGPL-3.0 (LICENSE.md) | Kept only each fish's tug, hookset, bait, mooch chain, time window, weather and intuition length. |
+| Data/monster_spawns.csv | FFXIV Teamcraft (https://github.com/ffxiv-teamcraft/ffxiv-teamcraft), `monsters.json`, Copyright (c) 2017 Flavien Normand | MIT (licenses/MIT-FFXIV-Teamcraft.txt) | Converted to CSV, nearby points merged. |
+| Data/monster_spawns.csv (added hunt mark points) | LuminaSupplemental by Critical-Impact (https://github.com/Critical-Impact/LuminaSupplemental), `MobSpawn.csv` | GPL-3.0 (licenses/GPL-3.0.txt) | Hunt mark points only, converted to the same columns. |
+| Data/monster_drops.csv | LuminaSupplemental, `MobDrop.csv` | GPL-3.0 (licenses/GPL-3.0.txt) | None. |
+| images/discord.png | The Discord logo, a trademark of Discord Inc. | Discord brand guidelines | Used only on the button that links to the Discord server. |
+| Nunito-Black.ttf | Nunito font | SIL Open Font License 1.1 (Nunito-OFL.txt) | None. |
+
+Code that learned from other projects:
+
+- Minimap dots (MapOverlay.cs): the minimap sizing values follow MiniMappingway by jaycewhite (https://github.com/jaycewhite/MiniMappingway), MIT (licenses/MIT-MiniMappingway.txt).
+- Combat plugin control (CombatBridge.cs): WahTools' approach and Wrath Combo settings were used as a reference (AGPL-3.0, LICENSE.md).
+
+Final Fantasy XIV and its game data are (c) Square Enix Co., Ltd. This plugin is not affiliated with
+or endorsed by Square Enix.

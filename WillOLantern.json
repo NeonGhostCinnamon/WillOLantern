@@ -1,0 +1,14 @@
+{
+  "Author": "NeonGhostCinnamon",
+  "Name": "Will-o-Lantern",
+  "Punchline": "Browse and highlight NPCs, monsters, FATEs, aethercurrents and more on the map.",
+  "Description": "Puts a list beside the world map: NPCs, monsters, hunt marks, FATEs, aether currents, gathering and fishing spots. Tick what you want to mark it on the map, then go there, farm, gather or fish.",
+  "InternalName": "WillOLantern",
+  "AssemblyVersion": "0.1.0",
+  "ApplicableVersion": "any",
+  "RepoUrl": "https://github.com/NeonGhostCinnamon/WillOLantern",
+  "Tags": [ "map", "ui" ],
+  "IsHide": false,
+  "IsTransient": false,
+  "DalamudApiLevel": 15
+}

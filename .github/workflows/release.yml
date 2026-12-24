@@ -1,0 +1,139 @@
+# Builds and publishes the plugin automatically whenever changes to the plugin are pushed to main.
+# The version goes up by one from the latest release (v1.0.0 -> v1.0.1). To jump further, set a higher
+# <Version> in the .csproj in the same push. The changelog is the titles of the commits that changed the
+# plugin since the last release. The zip is attached to a GitHub release, and repo.json (the custom
+# repository Dalamud reads) is updated with the new version, release time and changelog.
+name: Release
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  PLUGIN: WillOLantern
+
+jobs:
+  release:
+    runs-on: windows-2022
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Next version and changelog
+        id: v
+        shell: bash
+        run: |
+          git fetch --tags --force
+          norm() { local v="${1#v}"; while [ "$(echo "$v" | tr -cd '.' | wc -c)" -lt 3 ]; do v="$v.0"; done; echo "$v"; }
+
+          PREV=$(git tag -l 'v*' --sort=-v:refname | head -n 1)
+          if [ -n "$PREV" ]; then
+            IFS=. read -r a b c d <<< "$(norm "$PREV")"
+            NEXT="$a.$b.$((c + 1)).0"
+          else
+            NEXT=$(norm "$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' "$PLUGIN.csproj" | head -n 1)")
+          fi
+
+          # A higher <Version> in the .csproj wins, for bigger version jumps.
+          PROJ=$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' "$PLUGIN.csproj" | head -n 1)
+          if [ -n "$PROJ" ]; then
+            PROJ=$(norm "$PROJ")
+            if [ "$PROJ" != "$NEXT" ] && [ "$(printf '%s\n%s\n' "$NEXT" "$PROJ" | sort -V | tail -n 1)" = "$PROJ" ]; then
+              NEXT="$PROJ"
+            fi
+          fi
+          if ! echo "$NEXT" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$'; then echo "Bad version: $NEXT"; exit 1; fi
+          TAG="v${NEXT%.0}"
+
+          # Only commits that changed the plugin itself count (not the README, its images, repo.json or workflows).
+          if [ -n "$PREV" ]; then RANGE="$PREV..HEAD"; else RANGE="-n 15 HEAD"; fi
+          LOG=$(git log --no-merges --pretty='- %s' $RANGE -- . ':!repo.json' ':!README.md' ':!images/readme' ':!.github' || true)
+          if [ -z "$LOG" ] || git rev-parse -q --verify "refs/tags/$TAG" > /dev/null; then
+            echo "Nothing new to release."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          echo "skip=false" >> "$GITHUB_OUTPUT"
+          echo "version=$NEXT" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          { echo 'changelog<<CHANGELOG_EOF'; echo "$LOG"; echo 'CHANGELOG_EOF'; } >> "$GITHUB_OUTPUT"
+
+      # Puts the changelog in the plugin's own manifest, so it ends up inside the zip and Dalamud
+      # (and Will-o-Patchwisp) can show it after the update. Not committed: only the build uses it.
+      - name: Add the changelog to the plugin manifest
+        if: steps.v.outputs.skip != 'true'
+        shell: bash
+        env:
+          CHANGELOG: ${{ steps.v.outputs.changelog }}
+        run: |
+          jq --arg c "$CHANGELOG" '.Changelog = $c' "$PLUGIN.json" > manifest.tmp
+          mv manifest.tmp "$PLUGIN.json"
+
+      - name: Set up .NET
+        if: steps.v.outputs.skip != 'true'
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Download Dalamud
+        if: steps.v.outputs.skip != 'true'
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri https://goatcorp.github.io/dalamud-distrib/latest.zip -OutFile dalamud.zip
+          Expand-Archive -Force dalamud.zip "$env:AppData\XIVLauncher\addon\Hooks\dev"
+
+      - name: Build
+        if: steps.v.outputs.skip != 'true'
+        run: dotnet build -c Release -p:Version=${{ steps.v.outputs.version }}
+
+      - name: Package
+        if: steps.v.outputs.skip != 'true'
+        shell: pwsh
+        run: |
+          # DalamudPackager already made a ready-to-install zip (dll, manifest, images, fonts...)
+          Copy-Item "bin\Release\$env:PLUGIN\latest.zip" "$env:PLUGIN.zip"
+          git checkout -- "$env:PLUGIN.json"
+
+      - name: Create GitHub release
+        if: steps.v.outputs.skip != 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.v.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          name: ${{ steps.v.outputs.tag }}
+          files: ${{ env.PLUGIN }}.zip
+          body: ${{ steps.v.outputs.changelog }}
+
+      - name: Update repo.json
+        if: steps.v.outputs.skip != 'true'
+        shell: bash
+        env:
+          VERSION: ${{ steps.v.outputs.version }}
+          CHANGELOG: ${{ steps.v.outputs.changelog }}
+          BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          git fetch origin "$BRANCH"
+          git checkout -B "$BRANCH" "origin/$BRANCH"
+          # Name, short description, description and tags come from the plugin's own manifest, so they never go stale.
+          jq --arg v "$VERSION" --arg c "$CHANGELOG" --argjson t "$(date +%s)" --slurpfile m "$PLUGIN.json" \
+            '.[0].AssemblyVersion = $v | .[0].Changelog = $c | .[0].LastUpdate = $t
+             | .[0].Name = $m[0].Name | .[0].Punchline = $m[0].Punchline
+             | .[0].Description = $m[0].Description | .[0].Tags = $m[0].Tags' repo.json > repo.tmp
+          mv repo.tmp repo.json
+          git config user.name "github-actions"
+          git config user.email "github-actions@github.com"
+          git add repo.json
+          git commit -m "Update repo.json to $VERSION" || echo "Nothing to commit"
+          git push origin "$BRANCH"

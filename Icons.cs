@@ -1,0 +1,397 @@
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Numerics;
+using Dalamud.Bindings.ImGui;
+using Dalamud.Interface;
+using Dalamud.Interface.Textures;
+
+namespace MapSidebar;
+
+/// <summary>
+/// The icons a mark can have instead of a dot, saved as text: "fa:" and a symbol's number, "game:" and a game icon
+/// id, "file:" and the name of an image in the icons folder, or "text:" and a letter. "dot" is a plain dot.
+/// </summary>
+public static class Icons
+{
+    public static string Folder => Path.Combine(Plugin.PluginInterface.GetPluginConfigDirectory(), "icons");
+
+    private static bool TryTexture(string icon, out ImTextureID handle)
+    {
+        handle = default;
+        ISharedImmediateTexture? texture = null;
+        if (icon.StartsWith("game:") && uint.TryParse(icon[5..], out var id))
+            Plugin.Textures.TryGetFromGameIcon(new GameIconLookup(id), out texture);
+        else if (icon.StartsWith("file:"))
+        {
+            var path = Path.Combine(Folder, Path.GetFileName(icon[5..]));
+            if (File.Exists(path))
+                texture = Plugin.Textures.GetFromFile(path);
+        }
+
+        if (texture == null || !texture.TryGetWrap(out var wrap, out _))
+            return false;
+
+        handle = wrap.Handle;
+        return true;
+    }
+
+    /// <summary>The icon a mark has until another is picked for it.</summary>
+    public static string Default(EntityCategory category, string rank) => category switch
+    {
+        EntityCategory.Npc or EntityCategory.Vendor or EntityCategory.CardPlayer => Symbol(FontAwesomeIcon.MapMarkerAlt),
+        EntityCategory.Monster => Symbol(FontAwesomeIcon.Skull),
+        EntityCategory.HuntMark => rank.Length > 0 ? $"text:{rank}" : Symbol(FontAwesomeIcon.Skull),
+        EntityCategory.Fate => "text:F",
+        EntityCategory.AetherCurrent => Symbol(FontAwesomeIcon.Hurricane),
+        EntityCategory.Mining => Symbol(FontAwesomeIcon.Mountain),
+        EntityCategory.Botany => Symbol(FontAwesomeIcon.Leaf),
+        EntityCategory.Fishing => Symbol(FontAwesomeIcon.Fish),
+        _ => string.Empty,
+    };
+
+    private static string Symbol(FontAwesomeIcon icon) => $"fa:{(int)icon}";
+
+    /// <summary>Whether something other than a dot is drawn for it.</summary>
+    public static bool IsPicture(string icon) => icon.Length > 0 && icon != "dot";
+
+    /// <summary>Draws the icon centred on a spot. False when there is none to draw, so a dot is drawn instead.</summary>
+    public static bool Draw(ImDrawListPtr drawList, Vector2 at, float half, string icon, uint tint, uint edge, float border)
+    {
+        if (!IsPicture(icon))
+            return false;
+
+        if (icon.StartsWith("text:"))
+        {
+            var letters = icon[5..];
+            var lettering = ImGui.GetFont();
+            var height = half * 2f;
+            var corner = at - (ImGui.CalcTextSize(letters) * (height / ImGui.GetFontSize()) / 2f);
+            // Always edged, so a letter reads on the pale map.
+            var outline = border > 0f ? edge : ImGui.GetColorU32(new Vector4(0f, 0f, 0f, 1f));
+            var wide = Math.Max(border, 1.5f);
+            for (var x = -1; x <= 1; x++)
+            {
+                for (var y = -1; y <= 1; y++)
+                {
+                    if (x != 0 || y != 0)
+                        drawList.AddText(lettering, height, corner + (new Vector2(x, y) * wide), outline, letters);
+                }
+            }
+
+            drawList.AddText(lettering, height, corner, tint, letters);
+            return true;
+        }
+
+        if (icon.StartsWith("fa:") && int.TryParse(icon[3..], out var symbol))
+        {
+            var glyph = ((FontAwesomeIcon)symbol).ToIconString();
+            var font = UiBuilder.IconFont;
+            var size = half * 2f;
+            ImGui.PushFont(font);
+            var measured = ImGui.CalcTextSize(glyph) * (size / ImGui.GetFontSize());
+            ImGui.PopFont();
+            var from = at - (measured / 2f);
+            if (border > 0f)
+            {
+                for (var x = -1; x <= 1; x++)
+                {
+                    for (var y = -1; y <= 1; y++)
+                    {
+                        if (x != 0 || y != 0)
+                            drawList.AddText(font, size, from + (new Vector2(x, y) * border), edge, glyph);
+                    }
+                }
+            }
+
+            drawList.AddText(font, size, from, tint, glyph);
+            return true;
+        }
+
+        if (!TryTexture(icon, out var handle))
+            return false;
+
+        // Pictures keep their own colours, but fade with the tint.
+        drawList.AddImage(handle, at - new Vector2(half), at + new Vector2(half), Vector2.Zero, Vector2.One,
+            ImGui.GetColorU32(new Vector4(1f, 1f, 1f, (tint >> 24) / 255f)));
+        return true;
+    }
+
+    // ---- The picker window
+
+    private static List<string> targets = new();
+    private static string search = string.Empty;
+    private static string addPath = string.Empty;
+    private static string addStatus = string.Empty;
+    private static int gameStart = 60000;
+    private static int listedFrom = -1;
+    private static List<uint> gameIds = new();
+    private static int page;
+    private static int tab;
+    private static bool allSymbols;
+
+    private static readonly FontAwesomeIcon[] Common =
+    {
+        FontAwesomeIcon.Star, FontAwesomeIcon.Heart, FontAwesomeIcon.Circle, FontAwesomeIcon.Square, FontAwesomeIcon.Gem,
+        FontAwesomeIcon.Crown, FontAwesomeIcon.Flag, FontAwesomeIcon.MapMarkerAlt, FontAwesomeIcon.Crosshairs, FontAwesomeIcon.Bullseye,
+        FontAwesomeIcon.Skull, FontAwesomeIcon.SkullCrossbones, FontAwesomeIcon.Paw, FontAwesomeIcon.Dragon, FontAwesomeIcon.Spider,
+        FontAwesomeIcon.Bug, FontAwesomeIcon.Ghost, FontAwesomeIcon.Cat, FontAwesomeIcon.Dog, FontAwesomeIcon.Horse,
+        FontAwesomeIcon.Crow, FontAwesomeIcon.Frog, FontAwesomeIcon.Fish, FontAwesomeIcon.Feather, FontAwesomeIcon.Bone,
+        FontAwesomeIcon.Leaf, FontAwesomeIcon.Tree, FontAwesomeIcon.Seedling, FontAwesomeIcon.Mountain, FontAwesomeIcon.Fire,
+        FontAwesomeIcon.Bolt, FontAwesomeIcon.Snowflake, FontAwesomeIcon.Moon, FontAwesomeIcon.Sun, FontAwesomeIcon.Hammer,
+        FontAwesomeIcon.Coins, FontAwesomeIcon.ShoppingBag, FontAwesomeIcon.Key, FontAwesomeIcon.Bell, FontAwesomeIcon.Eye,
+    };
+
+    // Set while one icon is being chosen for something other than a mark.
+    private static System.Action<string>? into;
+
+    public static bool PickingFor => into != null && targets.Count > 0;
+
+    public static void PickFor(string title, System.Action<string> chosen)
+    {
+        targets = new List<string> { title };
+        into = chosen;
+        tab = 1;
+    }
+
+    public static void Pick(IEnumerable<string> keys, string current)
+    {
+        into = null;
+        targets = keys.ToList();
+        tab = current.StartsWith("fa:") ? 1 : current.StartsWith("game:") ? 2 : current.StartsWith("file:") ? 3 : 0;
+    }
+
+    /// <summary>Draws the picker while it is open. True when a choice was made and should be saved.</summary>
+    public static bool DrawPicker(Configuration config, System.Func<List<string>, bool> style)
+    {
+        if (targets.Count == 0)
+            return false;
+
+        string? chosen = null;
+        var open = true;
+        using var theme = Theme.Scope();
+        ImGui.SetNextWindowSize(new Vector2(330f, 440f) * Dalamud.Interface.Utility.ImGuiHelpers.GlobalScale, ImGuiCond.FirstUseEver);
+        if (ImGui.Begin("Edit Icon##MapMarkEditor", ref open))
+        {
+            ImGui.TextColored(Theme.Pink, targets.Count == 1 ? targets[0].Split('|').ElementAtOrDefault(1) ?? targets[0] : $"{targets.Count} entries");
+            // True while the icon's settings are showing.
+            if (into != null || style(targets))
+            {
+                ImGui.Separator();
+                foreach (var (name, index) in new[] { ("Dot", 0), ("Symbols", 1), ("Game", 2), ("Mine", 3) })
+                {
+                    if (into != null && index == 0)
+                        continue;
+
+                    if (Theme.Button(name, on: tab == index))
+                    {
+                        tab = index;
+                        // The dot needs no picking from a list.
+                        if (index == 0)
+                            chosen = string.Empty;
+                    }
+
+                    ImGui.SameLine();
+                }
+
+                ImGui.NewLine();
+                if (tab != 0)
+                {
+                    // The icons scroll on their own, so the settings above stay in view.
+                    if (ImGui.BeginChild("##icongrid", new Vector2(0f, Math.Max(ImGui.GetContentRegionAvail().Y, 150f * Dalamud.Interface.Utility.ImGuiHelpers.GlobalScale))))
+                        chosen = (tab switch { 1 => DrawSymbols(), 2 => DrawGame(), _ => DrawFiles() }) ?? chosen;
+                    ImGui.EndChild();
+                }
+            }
+        }
+
+        ImGui.End();
+
+        if (into != null)
+        {
+            if (chosen != null)
+                into(chosen);
+            if (chosen != null || !open)
+            {
+                targets = new();
+                into = null;
+            }
+
+            return chosen != null;
+        }
+
+        if (chosen != null)
+        {
+            foreach (var key in targets)
+            {
+                // Choosing the dot is remembered too, or the category's icon would come back.
+                config.EntryIcons[key] = chosen.Length == 0 ? "dot" : chosen;
+            }
+        }
+
+        if (!open)
+            targets = new();
+        return chosen != null;
+    }
+
+    // Puts the next button on the same line while it fits.
+    private static void Wrap(float width)
+    {
+        ImGui.SameLine();
+        if (ImGui.GetContentRegionAvail().X < width)
+            ImGui.NewLine();
+    }
+
+    private static string? DrawSymbols()
+    {
+        string? chosen = null;
+        ImGui.SetNextItemWidth(-1f);
+        if (ImGui.InputTextWithHint("##symbolsearch", "Search: star, skull, paw, fish...", ref search, 64))
+            page = 0;
+
+        if (search.Length == 0 && Theme.Button(allSymbols ? "Show common" : "Show all"))
+        {
+            allSymbols = !allSymbols;
+            page = 0;
+        }
+
+        // A short list of likely choices first; a search always looks through everything.
+        var all = search.Length == 0 && !allSymbols
+            ? Common.ToList()
+            : Enum.GetValues<FontAwesomeIcon>().Distinct()
+                .Where(i => i != FontAwesomeIcon.None && i.ToString().Contains(search, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+        const int PerPage = 120;
+        var pages = Math.Max(1, (all.Count + PerPage - 1) / PerPage);
+        page = Math.Clamp(page, 0, pages - 1);
+        if (pages > 1)
+        {
+            if (ImGui.ArrowButton("##prevsymbols", ImGuiDir.Left))
+                page--;
+            ImGui.SameLine();
+            if (ImGui.ArrowButton("##nextsymbols", ImGuiDir.Right))
+                page++;
+            ImGui.SameLine();
+            ImGui.TextColored(Theme.Muted, $"Page {page + 1} of {pages}");
+        }
+
+        var size = new Vector2(ImGui.GetFrameHeight() * 1.4f);
+        foreach (var icon in all.Skip(Math.Clamp(page, 0, pages - 1) * PerPage).Take(PerPage))
+        {
+            ImGui.PushFont(UiBuilder.IconFont);
+            var clicked = Theme.Button($"{icon.ToIconString()}##{(int)icon}", size);
+            ImGui.PopFont();
+            if (clicked)
+                chosen = $"fa:{(int)icon}";
+            if (ImGui.IsItemHovered())
+                ImGui.SetTooltip(icon.ToString());
+            Wrap(size.X);
+        }
+
+        ImGui.NewLine();
+        return chosen;
+    }
+
+    private static string? DrawGame()
+    {
+        string? chosen = null;
+        foreach (var (name, start) in new[] { ("Map markers", 60000), ("Jobs", 62000), ("Macro icons", 66000), ("Items", 20000) })
+        {
+            if (Theme.Button(name, on: gameStart == start))
+                gameStart = start;
+            Wrap(90f);
+        }
+
+        ImGui.NewLine();
+        ImGui.SetNextItemWidth(120f);
+        ImGui.InputInt("From icon id", ref gameStart, 100);
+        gameStart = Math.Clamp(gameStart, 0, 250000);
+        if (gameStart != listedFrom)
+        {
+            listedFrom = gameStart;
+            gameIds = new();
+            // Ids have gaps: take the next 80 that exist.
+            for (var id = (uint)gameStart; id < gameStart + 2000 && gameIds.Count < 80; id++)
+            {
+                if (Plugin.Textures.TryGetFromGameIcon(new GameIconLookup(id), out _))
+                    gameIds.Add(id);
+            }
+        }
+
+        if (gameIds.Count > 0 && Theme.Button("Next icons"))
+            gameStart = (int)gameIds[^1] + 1;
+
+        var size = new Vector2(36f) * Dalamud.Interface.Utility.ImGuiHelpers.GlobalScale;
+        foreach (var id in gameIds)
+        {
+            chosen = ImageChoice($"game:{id}", size, $"Icon {id}") ?? chosen;
+            Wrap(size.X);
+        }
+
+        ImGui.NewLine();
+        return chosen;
+    }
+
+    private static string? DrawFiles()
+    {
+        string? chosen = null;
+        Theme.Wrapped("Put .png or .jpg images in the icons folder, or add one by its full path.", Theme.Muted);
+        ImGui.SetNextItemWidth(-60f);
+        ImGui.InputTextWithHint("##addpath", "C:\\path\\to\\image.png", ref addPath, 400);
+        ImGui.SameLine();
+        if (Theme.Button("Add"))
+            addStatus = AddImage(addPath.Trim().Trim('"'));
+        if (addStatus.Length > 0)
+            Theme.Wrapped(addStatus, Theme.Text);
+
+        Directory.CreateDirectory(Folder);
+        if (Theme.Button("Open icons folder"))
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(Folder) { UseShellExecute = true });
+
+        var size = new Vector2(40f) * Dalamud.Interface.Utility.ImGuiHelpers.GlobalScale;
+        foreach (var path in Directory.EnumerateFiles(Folder).Where(IsImage))
+        {
+            var name = Path.GetFileName(path);
+            chosen = ImageChoice($"file:{name}", size, name) ?? chosen;
+            Wrap(size.X);
+        }
+
+        ImGui.NewLine();
+        return chosen;
+    }
+
+    private static bool IsImage(string path) =>
+        Path.GetExtension(path).ToLowerInvariant() is ".png" or ".jpg" or ".jpeg";
+
+    private static string AddImage(string path)
+    {
+        if (!File.Exists(path) || !IsImage(path))
+            return "That isn't a .png or .jpg file.";
+
+        try
+        {
+            Directory.CreateDirectory(Folder);
+            File.Copy(path, Path.Combine(Folder, Path.GetFileName(path)), true);
+            return "Added.";
+        }
+        catch (Exception ex)
+        {
+            return "Couldn't copy it: " + ex.Message;
+        }
+    }
+
+    private static string? ImageChoice(string icon, Vector2 size, string tooltip)
+    {
+        if (!TryTexture(icon, out var handle))
+        {
+            ImGui.Dummy(size);
+            return null;
+        }
+
+        ImGui.Image(handle, size);
+        var clicked = ImGui.IsItemClicked();
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip(tooltip);
+        return clicked ? icon : null;
+    }
+}

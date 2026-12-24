@@ -1,0 +1,525 @@
+﻿using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Linq;
+using System.Numerics;
+using Dalamud.Game.ClientState.Conditions;
+using Dalamud.Game.ClientState.Objects.Enums;
+using Dalamud.Game.ClientState.Objects.Types;
+using Dalamud.Plugin.Services;
+using FFXIVClientStructs.FFXIV.Client.Game;
+using FFXIVClientStructs.FFXIV.Client.Game.Control;
+using FFXIVClientStructs.FFXIV.Client.UI.Misc;
+using FFXIVClientStructs.FFXIV.Component.GUI;
+using Lumina.Excel.Sheets;
+
+namespace MapSidebar;
+
+/// <summary>
+/// Gathers the selected mining and botany nodes: goes to the closest one that is up, switches to the right job,
+/// gathers it until it is gone, then goes on to the next.
+/// </summary>
+public sealed class Gather
+{
+    private const float InteractDistance = 3.5f;
+    private const float AreaReached = 30f;
+    private const uint Miner = 16, Botanist = 17;
+
+    private readonly Navigation navigation;
+    private readonly IObjectTable objectTable;
+    private readonly IClientState clientState;
+    private readonly ICondition condition;
+    private readonly ITargetManager targetManager;
+    private readonly IGameGui gameGui;
+    private readonly IDataManager data;
+    private readonly Configuration config;
+    private readonly IPluginLog log;
+
+    private readonly Stopwatch timer = Stopwatch.StartNew();
+    private readonly Stopwatch lastClick = Stopwatch.StartNew();
+    private readonly HashSet<MapEntity> visited = new();
+    private readonly HashSet<ulong> skipped = new();
+    // Nodes given up on for not opening; tried again after a while instead of being waited on for ever.
+    private readonly HashSet<ulong> refused = new();
+    private DateTime retryAt;
+    private readonly HashSet<uint> noGearset = new();
+    private Dictionary<uint, uint> jobByBase = new();
+    private List<MapEntity> points = new();
+    private MapEntity? area;
+    private ulong heading;
+    private uint territory;
+    private int areaTries, nodeTries, openTries, clicks, classTries;
+
+    // How close to the next area the gearset is changed, when it is for the other class.
+    private const float ChangeWithin = 80f;
+
+    public Gather(Navigation navigation, IObjectTable objectTable, IClientState clientState, ICondition condition,
+        ITargetManager targetManager, IGameGui gameGui, IDataManager data, Configuration config, IPluginLog log)
+    {
+        this.log = log;
+        this.config = config;
+        this.navigation = navigation;
+        this.objectTable = objectTable;
+        this.clientState = clientState;
+        this.condition = condition;
+        this.targetManager = targetManager;
+        this.gameGui = gameGui;
+        this.data = data;
+    }
+
+    public bool Active { get; private set; }
+    public bool Paused { get; private set; }
+    public string Problem { get; private set; } = string.Empty;
+
+    private string? finished;
+
+    /// <summary>Why Gather ended by itself, given once.</summary>
+    public string? TakeFinished()
+    {
+        var message = finished;
+        finished = null;
+        return message;
+    }
+
+    // The ticked items, each gathered up to its own amount; none ticked takes whatever the node offers.
+    private List<(uint Item, int Had, int Amount)> targets = new();
+    private int misses;
+
+    private bool Done((uint Item, int Had, int Amount) target) => SessionStats.Carried(target.Item) - target.Had >= target.Amount;
+
+    /// <summary>The first ticked item still short of the amount, or 0.</summary>
+    public uint Wanted => targets.FirstOrDefault(t => !Done(t)).Item;
+
+    /// <summary>How many of <see cref="Wanted"/> have come in since Gather started.</summary>
+    public int Got => targets.Where(t => !Done(t)).Select(t => SessionStats.Carried(t.Item) - t.Had).FirstOrDefault();
+
+    /// <summary>The amount asked of <see cref="Wanted"/>.</summary>
+    public int Amount => targets.Where(t => !Done(t)).Select(t => t.Amount).FirstOrDefault();
+
+    /// <summary>Where a node's spot comes in your order, by its base id; lower goes first.</summary>
+    public System.Func<uint, int> Rank { get; set; } = _ => 0;
+
+    public void Start(IReadOnlyList<MapEntity> nodes, IReadOnlyList<uint>? items = null, System.Func<uint, int>? amountOf = null)
+    {
+        targets = (items ?? Array.Empty<uint>()).Select(i => (i, SessionStats.Carried(i), amountOf?.Invoke(i) ?? 1)).ToList();
+        misses = 0;
+        points = nodes.Where(e => e.HasPosition && e.Category is EntityCategory.Mining or EntityCategory.Botany).ToList();
+        if (points.Count == 0)
+            return;
+
+        jobByBase = points.GroupBy(p => p.DataId)
+            .ToDictionary(g => g.Key, g => g.First().Category == EntityCategory.Mining ? Miner : Botanist);
+        visited.Clear();
+        skipped.Clear();
+        refused.Clear();
+        noGearset.Clear();
+        log.Information("[Gather] Started: {0} spots, {1} ticked items.", points.Count, targets.Count);
+        area = null;
+        heading = 0;
+        navigation.ClearStuck();
+        Problem = string.Empty;
+        classTries = 0;
+        finished = null;
+        territory = clientState.TerritoryType;
+        Active = true;
+        Paused = false;
+    }
+
+    public void Stop()
+    {
+        if (!Active)
+            return;
+
+        Active = false;
+        Paused = false;
+        navigation.Stop();
+    }
+
+    public void Pause()
+    {
+        Paused = true;
+        navigation.Stop();
+    }
+
+    public void Resume()
+    {
+        Paused = false;
+        heading = 0;
+        areaTries = 0;
+    }
+
+    public unsafe void Tick()
+    {
+        if (!Active || Paused || timer.ElapsedMilliseconds < 500)
+            return;
+
+        timer.Restart();
+        var player = objectTable.LocalPlayer;
+        if (player == null || clientState.TerritoryType != territory || condition[ConditionFlag.Unconscious])
+        {
+            Stop();
+            return;
+        }
+
+        if (targets.Count > 0 && targets.All(Done))
+        {
+            finished = "Gathered everything you ticked.";
+            CloseNode();
+            Stop();
+            return;
+        }
+
+        if (condition[ConditionFlag.Gathering])
+        {
+            if (navigation.Busy)
+                navigation.Stop();
+            UseNode();
+            return;
+        }
+
+        clicks = 0;
+        if (refused.Count > 0 && DateTime.UtcNow >= retryAt)
+        {
+            skipped.ExceptWith(refused);
+            refused.Clear();
+            heading = 0;
+        }
+
+        if (config.StopWhenBagsFull && SessionStats.BagsFull())
+        {
+            finished = "Gather stopped: your bags are full.";
+            Stop();
+            return;
+        }
+
+        if (condition[ConditionFlag.InCombat])
+        {
+            if (navigation.Busy)
+                navigation.Stop();
+            return;
+        }
+
+        if (condition[ConditionFlag.Mounting] || condition[ConditionFlag.Mounting71] || condition[ConditionFlag.Casting]
+            || condition[ConditionFlag.BetweenAreas])
+            return;
+
+        var here = new Vector2(player.Position.X, player.Position.Z);
+        float Flat(Vector3 p) => Vector2.Distance(here, new Vector2(p.X, p.Z));
+
+        // Nodes only show themselves to their own class, so the switch comes before looking for any.
+        if (!OnRightClass(player.ClassJob.RowId, Flat))
+            return;
+
+        var sheet = data.GetExcelSheet<GatheringPoint>();
+        var node = objectTable
+            .Where(o => o.ObjectKind == ObjectKind.GatheringPoint && o.IsTargetable && !skipped.Contains(o.GameObjectId))
+            .Select(o => (Object: o, Base: sheet.GetRowOrDefault(o.BaseId)?.GatheringPointBase.RowId ?? 0))
+            .Where(n => jobByBase.TryGetValue(n.Base, out var job) && !noGearset.Contains(job))
+            .OrderBy(n => Rank(n.Base))
+            .ThenBy(n => Flat(n.Object.Position))
+            .FirstOrDefault();
+
+        if (node.Object != null)
+        {
+            Approach(node.Object, jobByBase[node.Base], player.ClassJob.RowId, Flat(node.Object.Position), player.Position.Y);
+            return;
+        }
+
+        // Nothing up nearby: go to the closest selected area that hasn't been checked.
+        var level = navigation.Destination is not { } goal || Math.Abs(player.Position.Y - goal.Y) <= 10f;
+        if (area == null || (Flat(area.World) <= AreaReached && level) || areaTries >= 3 || navigation.Stuck)
+        {
+            if (area != null)
+                visited.Add(area);
+            var open = points.Where(p => !noGearset.Contains(jobByBase[p.DataId])).ToList();
+            if (open.Count == 0)
+            {
+                Stop();
+                return;
+            }
+
+            if (open.All(visited.Contains))
+            {
+                visited.Clear();
+                skipped.Clear();
+            }
+
+            area = open.Where(p => !visited.Contains(p)).OrderBy(p => Rank(p.DataId)).ThenBy(p => Flat(p.World)).First();
+            areaTries = 0;
+            navigation.Stop();
+            navigation.ClearStuck();
+        }
+
+        // Already standing there: wait for a node to come up.
+        if (navigation.Busy || (Flat(area.World) <= AreaReached && level))
+            return;
+
+        areaTries++;
+        navigation.MoveTo(new[] { area });
+    }
+
+    /// <summary>False while a gearset is being changed for the area being started on or arrived at.</summary>
+    private unsafe bool OnRightClass(uint current, Func<Vector3, float> away)
+    {
+        // Far from the next area there is no hurry; getting off the mount would only break the journey.
+        if (area != null && away(area.World) > ChangeWithin)
+            return true;
+
+        var next = area ?? points.Where(p => !noGearset.Contains(jobByBase[p.DataId]))
+            .OrderBy(p => Rank(p.DataId)).ThenBy(p => away(p.World)).FirstOrDefault();
+        if (next == null)
+        {
+            // Nothing left that there is a gearset for.
+            finished = Problem.Length > 0 ? $"Gather stopped: {Problem}" : "Gather stopped: nothing left to gather.";
+            Stop();
+            return false;
+        }
+
+        var job = jobByBase[next.DataId];
+        if (current == job)
+        {
+            classTries = 0;
+            return true;
+        }
+
+        var name = job == Miner ? "Miner" : "Botanist";
+        if (condition[ConditionFlag.Mounted])
+        {
+            if (condition[ConditionFlag.InFlight])
+                navigation.Land(objectTable.LocalPlayer!.Position);
+            var actions = ActionManager.Instance();
+            if (actions != null)
+                actions->UseAction(ActionType.GeneralAction, 23);
+            return false;
+        }
+
+        navigation.Stop();
+        // A change takes a moment to show, and can be refused for a moment, so it is asked for a few times.
+        if (++classTries > 8 || (!Equip(job) && classTries > 4))
+        {
+            noGearset.Add(job);
+            classTries = 0;
+            area = null;
+            Problem = $"No {name} gearset.";
+            log.Information("[Gather] Couldn't change to {0}; save a gearset for it.", name);
+        }
+        else if (classTries == 1)
+        {
+            log.Information("[Gather] Changing to {0}.", name);
+        }
+
+        return false;
+    }
+
+    private unsafe void Approach(IGameObject node, uint job, uint currentJob, float distance, float playerHeight)
+    {
+        var actions = ActionManager.Instance();
+        var mounted = condition[ConditionFlag.Mounted];
+
+        if (heading != node.GameObjectId)
+        {
+            heading = node.GameObjectId;
+            nodeTries = 0;
+            openTries = 0;
+            navigation.Stop();
+            navigation.ClearStuck();
+            log.Information("[Gather] Heading to a node {0:0.0} yalms away.", distance);
+        }
+
+        if (navigation.Stuck)
+        {
+            log.Information("[Gather] Couldn't walk to the node; leaving it.");
+            skipped.Add(node.GameObjectId);
+            navigation.ClearStuck();
+            return;
+        }
+
+        // Start getting off the mount on the way in, without stopping.
+        if (actions != null && mounted && distance <= 8f)
+        {
+            if (condition[ConditionFlag.InFlight])
+                navigation.Land(node.Position);
+            actions->UseAction(ActionType.GeneralAction, 23);
+        }
+
+        if (distance > InteractDistance || Math.Abs(node.Position.Y - playerHeight) > 4f)
+        {
+            if (navigation.Busy)
+                return;
+
+            // A node that can't be reached is given up on.
+            if (++nodeTries > 4)
+                GiveUp(node, distance);
+            else
+                navigation.MoveNear(node.Position);
+            return;
+        }
+
+        if (actions == null)
+            return;
+
+        if (mounted)
+        {
+            actions->UseAction(ActionType.GeneralAction, 23);
+            return;
+        }
+
+        // Still walking right up to it after being refused from further out.
+        if (openTries >= 3 && navigation.Busy && distance > 1f)
+            return;
+
+        navigation.Stop();
+
+        if (currentJob != job)
+        {
+            if (!Equip(job))
+            {
+                noGearset.Add(job);
+                Problem = $"No {(job == Miner ? "Miner" : "Botanist")} gearset.";
+            }
+
+            return;
+        }
+
+        if (++openTries > 12)
+        {
+            GiveUp(node, distance);
+            return;
+        }
+
+        // The game's reach can be shorter than it looks: if it hasn't opened, step right up to it.
+        if (openTries == 3)
+        {
+            log.Information("[Gather] The node didn't open from {0:0.0} yalms; moving closer.", distance);
+            navigation.MoveExact(node.Position);
+            return;
+        }
+
+        targetManager.Target = node;
+        var targets = TargetSystem.Instance();
+        if (targets != null)
+            targets->InteractWithObject((FFXIVClientStructs.FFXIV.Client.Game.Object.GameObject*)node.Address, true);
+    }
+
+    private void GiveUp(IGameObject node, float distance)
+    {
+        skipped.Add(node.GameObjectId);
+        refused.Add(node.GameObjectId);
+        retryAt = DateTime.UtcNow.AddSeconds(15);
+        Problem = "A node wouldn't open; trying it again shortly.";
+        log.Information("[Gather] Gave up on a node at {0:0.0} yalms for now.", distance);
+    }
+
+    // Takes one item from the open node: the first that isn't a shard, crystal or cluster, if there is one.
+    private unsafe void UseNode()
+    {
+        if (condition[ConditionFlag.ExecutingGatheringAction] || lastClick.ElapsedMilliseconds < 1500)
+            return;
+
+        var pointer = gameGui.GetAddonByName("Gathering");
+        if (pointer.IsNull || !pointer.IsVisible)
+            return;
+
+        var addon = (AtkUnitBase*)pointer.Address;
+        if (!addon->IsReady)
+            return;
+
+        var slot = -1;
+        for (var i = 0; i < 8; i++)
+        {
+            var at = 6 + (i * 11);
+            if (at >= addon->AtkValuesCount)
+                break;
+
+            var item = addon->AtkValues[at].UInt;
+            if (item == 0)
+                continue;
+
+            if (slot < 0)
+                slot = i;
+            if (item >= 20)
+            {
+                slot = i;
+                break;
+            }
+        }
+
+        // Ticked items only: take the first one this node has, and leave nodes with none of them.
+        if (targets.Count > 0)
+        {
+            var found = -1;
+            foreach (var target in targets.Where(t => !Done(t)))
+            {
+                for (var i = 0; i < 8 && found < 0 && 6 + (i * 11) < addon->AtkValuesCount; i++)
+                {
+                    if (addon->AtkValues[6 + (i * 11)].UInt % 1000000 == target.Item)
+                        found = i;
+                }
+
+                if (found >= 0)
+                    break;
+            }
+
+            if (found < 0 && ++misses >= config.GatherMisses)
+            {
+                finished = $"Gather stopped: nothing you ticked was in the last {config.GatherMisses} nodes.";
+                addon->Close(true);
+                Stop();
+                return;
+            }
+
+            if (found >= 0)
+                misses = 0;
+            slot = found;
+        }
+
+        // Nothing to take, or clicking isn't getting anywhere: leave this node.
+        if (slot < 0 || ++clicks > 20)
+        {
+            if (targetManager.Target is { } stuck)
+                skipped.Add(stuck.GameObjectId);
+            lastClick.Restart();
+            addon->Close(true);
+            return;
+        }
+
+        lastClick.Restart();
+        Problem = string.Empty;
+        var value = new AtkValue { Type = AtkValueType.Int, Int = slot };
+        addon->FireCallback(1, &value, true);
+    }
+
+    private void CloseNode()
+    {
+        unsafe
+        {
+            var pointer = gameGui.GetAddonByName("Gathering");
+            if (!pointer.IsNull && pointer.IsVisible)
+                ((AtkUnitBase*)pointer.Address)->Close(true);
+        }
+    }
+
+    internal static unsafe bool Equip(uint job)
+    {
+        var gearsets = RaptureGearsetModule.Instance();
+        if (gearsets == null)
+            return false;
+
+        var best = -1;
+        var bestLevel = -1;
+        for (var i = 0; i < 100; i++)
+        {
+            if (!gearsets->IsValidGearset(i))
+                continue;
+
+            var set = gearsets->GetGearset(i);
+            if (set != null && set->ClassJob == job && set->ItemLevel > bestLevel)
+            {
+                best = i;
+                bestLevel = set->ItemLevel;
+            }
+        }
+
+        return best >= 0 && gearsets->EquipGearset(best) == 0;
+    }
+}
