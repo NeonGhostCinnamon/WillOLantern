@@ -146,7 +146,7 @@ jobs:
         shell: bash
         env:
           TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
-          CHANNEL: ""  # Lantern's changelog channel id goes here.
+          CHANNEL: "1585801611014311936"
           NAME: Will-o-Lantern
           TAG: ${{ steps.v.outputs.tag }}
           CHANGELOG: ${{ steps.v.outputs.changelog }}
