@@ -58,7 +58,7 @@ jobs:
 
           # Only commits that changed the plugin itself count (not the README, its images, repo.json or workflows).
           if [ -n "$PREV" ]; then RANGE="$PREV..HEAD"; else RANGE="-n 15 HEAD"; fi
-          LOG=$(git log --no-merges --pretty='- %s' $RANGE -- . ':!repo.json' ':!README.md' ':!images/readme' ':!.github' || true)
+          LOG=$(git log --no-merges --pretty='- %s' $RANGE -- . ':!repo.json' ':!README.md' ':!images/readme' ':!.github' | sed 's/ *\[skip ci\]//' || true)
           if [ -z "$LOG" ] || git rev-parse -q --verify "refs/tags/$TAG" > /dev/null; then
             echo "Nothing new to release."
             echo "skip=true" >> "$GITHUB_OUTPUT"
