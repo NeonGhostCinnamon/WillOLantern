@@ -7,6 +7,7 @@
   "AssemblyVersion": "0.1.0",
   "ApplicableVersion": "any",
   "RepoUrl": "https://github.com/NeonGhostCinnamon/WillOLantern",
+  "IconUrl": "https://raw.githubusercontent.com/NeonGhostCinnamon/WillOLantern/HEAD/images/icon.png",
   "Tags": [ "map", "ui" ],
   "IsHide": false,
   "IsTransient": false,
