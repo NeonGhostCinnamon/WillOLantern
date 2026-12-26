@@ -1,0 +1,25 @@
+# Run by hand (Actions, Test Discord post, Run workflow) to check the bot can post to the changelog channel.
+name: Test Discord post
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: windows-2022
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Post a test message
+        shell: bash
+        env:
+          BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
+          BOT_ONLY: 'yes'
+          CHANNEL: changelog-lantern
+          TITLE: Test post
+          TEXT: Checking that release notes arrive here. This message can be deleted.
+        run: tr -d '\r' < .github/discord-post.sh | bash
