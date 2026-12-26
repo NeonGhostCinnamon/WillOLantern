@@ -94,7 +94,7 @@ public static class SettingsTips
         ["Sound when someone sends you a tell"] = "So a message doesn't go unnoticed during a run.",
         ["Discord webhook for finished runs"] = "Posts a short summary to your own Discord channel. Paste the channel's webhook address.",
 
-        ["Check for updates when the plugin loads"] = "Looks for a newer version on GitHub.",
+        ["Check for updates when the plugin loads"] = "Looks for a newer version on GitHub, when loading and every few minutes after.",
         ["Also say so in chat when there is one"] = "Adds a chat line when an update is found.",
     };
 

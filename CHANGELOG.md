@@ -2,6 +2,11 @@
 
 The section for the version being released is what appears on the GitHub release, in the plugin installer and on Discord.
 
+## 1.0.2
+
+- "Update available" now updates Will-o-Lantern in one click when you have Will-o-Patchwisp 2.6.22 or newer
+- New releases are noticed within minutes: it checks every 5 minutes instead of every 4 hours
+
 ## 1.0.1
 
 - Auto close in dungeons, trials and raids: the list shrinks to its bar and you can still open it. On by default.

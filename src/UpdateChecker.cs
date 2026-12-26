@@ -53,8 +53,9 @@ public sealed class UpdateChecker
     // Chat is written from the game's own thread.
     public void Tick()
     {
-        // Looked again every few hours, so a release is noticed without restarting.
-        if (config.CheckForUpdates && Environment.TickCount64 - askedAt > 4 * 3600 * 1000L)
+        // Looked again every few minutes, so a release is noticed without restarting. It's one small file,
+        // fetched off the game's thread.
+        if (config.CheckForUpdates && Environment.TickCount64 - askedAt > 5 * 60 * 1000L)
             _ = Check();
 
         if (!toTell)
@@ -67,6 +68,7 @@ public sealed class UpdateChecker
     public async Task Check()
     {
         askedAt = Environment.TickCount64;
+        var before = Status;
         Status = "Checking...";
         try
         {
@@ -87,7 +89,9 @@ public sealed class UpdateChecker
                 // Chat says it once for each version.
                 toTell = Newer != null && config.UpdateChatNotice && !Newer.Equals(told);
                 told = Newer;
-                log.Information("[Settings] Update check: {0}", Status);
+                // Only said when the answer changes, or it would fill the log.
+                if (Status != before)
+                    log.Information("[Settings] Update check: {0}", Status);
                 return;
             }
 
@@ -96,12 +100,14 @@ public sealed class UpdateChecker
         catch (HttpRequestException ex) when (ex.StatusCode == System.Net.HttpStatusCode.NotFound)
         {
             Status = "Nothing has been published on GitHub yet.";
-            log.Information("[Settings] Update check: {0}", Status);
+            if (Status != before)
+                log.Information("[Settings] Update check: {0}", Status);
         }
         catch (Exception ex)
         {
-            log.Warning(ex, "Update check failed.");
             Status = "Could not check: " + ex.Message;
+            if (Status != before)
+                log.Warning(ex, "Update check failed.");
         }
     }
 }

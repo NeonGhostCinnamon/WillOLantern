@@ -536,10 +536,14 @@ public sealed partial class MapSidebarWindow
         ImGui.EndChild();
         if (newer != null)
         {
-            if (Theme.LinkButton("##getupdate", FontAwesomeIcon.ArrowCircleUp, $"Update available (v{newer})", width: ImGui.GetContentRegionAvail().X))
-                OpenUpdater();
+            var failed = UpdateFailure();
+            var label = failed != null ? "Update didn't work, try again"
+                : updateAsked ? $"Updating to v{newer}..." : $"Update available (v{newer})";
+            if (Theme.LinkButton("##getupdate", FontAwesomeIcon.ArrowCircleUp, label, width: ImGui.GetContentRegionAvail().X)
+                && (!updateAsked || failed != null))
+                UpdateNow();
             if (ImGui.IsItemHovered())
-                ImGui.SetTooltip(HasPatchwisp ? "Open Will-o-Patchwisp" : "Open the plugin installer");
+                ImGui.SetTooltip(failed ?? (HasPatchwisp ? "Update now with Will-o-Patchwisp" : "Open the plugin installer"));
             DrawPatchwispOffer();
         }
 
@@ -556,6 +560,45 @@ public sealed partial class MapSidebarWindow
         Plugin.PluginInterface.InstalledPlugins.Any(p => p.InternalName == "WillOPatchwisp");
 
     private const string WillOPluginsList = "https://raw.githubusercontent.com/NeonGhostCinnamon/WillOPlugins/HEAD/repo.json";
+
+    // Set once Patchwisp has taken the update on. Lantern is reloaded when it's done.
+    private bool updateAsked;
+
+    // One click: Patchwisp does the updating. An older Patchwisp can't be asked, so its window opens instead.
+    private void UpdateNow()
+    {
+        if (HasPatchwisp)
+        {
+            try
+            {
+                updateAsked = Plugin.PluginInterface.GetIpcSubscriber<string, bool>("WillOPatchwisp.Update").InvokeFunc("WillOLantern");
+                if (updateAsked)
+                    return;
+            }
+            catch (Dalamud.Plugin.Ipc.Exceptions.IpcError)
+            {
+                updateAsked = false;
+            }
+        }
+
+        OpenUpdater();
+    }
+
+    private string? UpdateFailure()
+    {
+        if (!updateAsked)
+            return null;
+
+        try
+        {
+            var why = Plugin.PluginInterface.GetIpcSubscriber<string, string>("WillOPatchwisp.UpdateState").InvokeFunc("WillOLantern");
+            return why.Length > 0 ? why : null;
+        }
+        catch (Dalamud.Plugin.Ipc.Exceptions.IpcError)
+        {
+            return "Will-o-Patchwisp was closed.";
+        }
+    }
 
     private void OpenUpdater()
     {
