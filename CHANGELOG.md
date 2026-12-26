@@ -2,7 +2,7 @@
 
 The section for the version being released is what appears on the GitHub release, in the plugin installer and on Discord.
 
-## 0.2.0
+## 1.0.0
 
 - Automation is now off by default: turn it on in Settings, under General, if you accept the risk. Walking to people and monsters works without it.
 - Sky card: Eorzea time, weather, zone and position, with timers, alarms and layouts you can change

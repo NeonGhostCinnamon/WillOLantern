@@ -13,7 +13,7 @@ public sealed class WelcomeWindow
     // Newest first. Add an entry at the top with each release; only the top one is shown.
     private static readonly (string Version, (FontAwesomeIcon Icon, string Head, string Text)[] Lines)[] Changes =
     {
-        ("0.2.0", new[]
+        ("1.0.0", new[]
         {
             (FontAwesomeIcon.ExclamationTriangle, "Automation", "Now off until you turn it on in Settings"),
             (FontAwesomeIcon.CloudSun, "Sky card", "Time, weather, timers and alarms"),
@@ -88,7 +88,8 @@ public sealed class WelcomeWindow
         var scale = ImGuiHelpers.GlobalScale;
         using var theme = Theme.Scope();
         var width = 380f * scale;
-        ImGui.SetNextWindowSizeConstraints(new Vector2(width, 0f), new Vector2(width, 620f * scale));
+        // As tall as it needs, up to the screen; a long changelog scrolls on its own above the buttons.
+        ImGui.SetNextWindowSizeConstraints(new Vector2(width, 0f), new Vector2(width, ImGui.GetMainViewport().Size.Y));
         ImGui.SetNextWindowPos(ImGui.GetMainViewport().GetCenter(), ImGuiCond.Appearing, new Vector2(0.5f));
         if (ImGui.Begin("Will-o-Lantern##welcome", ImGuiWindowFlags.NoTitleBar | ImGuiWindowFlags.AlwaysAutoResize))
         {
@@ -242,8 +243,19 @@ public sealed class WelcomeWindow
         var newest = Changes[0];
         Title($"What's new in {newest.Version}");
         ImGui.Spacing();
-        Lines(newest.Lines);
+        // Room is left for the title above and the three rows of buttons below.
+        var room = ImGui.GetMainViewport().Size.Y - (220f * ImGuiHelpers.GlobalScale);
+        if (ImGui.BeginChild("##changes", new Vector2(0f, Math.Min(changesTall, room))))
+        {
+            Lines(newest.Lines);
+            changesTall = ImGui.GetCursorPosY();
+        }
+
+        ImGui.EndChild();
     }
+
+    // How tall the rows came out last time they were drawn.
+    private float changesTall = 600f;
 
     // Each change in its own soft row: an icon, a short heading, and a plain sentence under it.
     private static void Lines((FontAwesomeIcon Icon, string Head, string Text)[] lines)
