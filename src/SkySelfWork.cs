@@ -6,13 +6,13 @@ using Dalamud.Game.ClientState.Conditions;
 namespace MapSidebar;
 
 // What your pixel self is busy with: while you gather, fish or fight, it does the same, against a little
-// rock, tree, pond or a pixel version of the monster (drawn by the kind of creature it is, not copied).
+// rock, tree, pond or a pixel monster picked at random.
 public sealed partial class MapSidebarWindow
 {
     private enum SelfWork { None, Mine, Chop, Fish, Fight }
 
     private SelfWork selfWork;
-    private string selfFoe = string.Empty;
+    private int selfFoe;
     private double selfWorkSince;
 
     private SelfWork WorkNow()
@@ -24,15 +24,15 @@ public sealed partial class MapSidebarWindow
             work = SelfWork.Fish;
         else if (condition[ConditionFlag.Gathering])
             work = job == 17 ? SelfWork.Chop : job == 18 ? SelfWork.Fish : SelfWork.Mine;
-        else if (condition[ConditionFlag.InCombat] && player?.TargetObject is Dalamud.Game.ClientState.Objects.Types.IBattleNpc foe)
-        {
+        else if (condition[ConditionFlag.InCombat])
             work = SelfWork.Fight;
-            selfFoe = foe.Name.TextValue;
-        }
 
         if (work != selfWork)
         {
             selfWork = work;
+            // A new fight, a new enemy: never the same one twice running.
+            if (work == SelfWork.Fight)
+                selfFoe = (selfFoe + 1 + selfChance.Next(SelfFoes.Length - 1)) % SelfFoes.Length;
             selfWorkSince = ImGui.GetTime();
         }
 
@@ -67,56 +67,30 @@ public sealed partial class MapSidebarWindow
 
     private static readonly string[] SelfPond = { "..QQQQQQQQ..", "QQqqQQQQQQQQ", "QQQQQQqqqQQQ", "..QQQQQQQQ.." };
 
-    private static (string[] Art, Vector3 Colour) SelfMonster(string name)
+    // What it can find itself up against; one is picked at random for each fight.
+    private static readonly (string[] Art, Vector3 Colour)[] SelfFoes =
     {
-        bool Is(params string[] words)
-        {
-            foreach (var word in words)
-                if (name.Contains(word, StringComparison.OrdinalIgnoreCase))
-                    return true;
-            return false;
-        }
-
-        string[] art;
-        Vector3 colour;
-        if (Is("slime", "jelly", "pudding", "flan", "gel", "bomb", "sprite"))
-            (art, colour) = (new[] { "....AAAA....", "..AAAAAAAA..", ".AWAAAAAAAA.", ".AAAAAEAAEA.", "AAAAAAEAAEAA", "AAAAAAAAAAAA", "aaaaaaaaaaaa" }, new(0.4f, 0.75f, 0.95f));
-        else if (Is("bee", "wasp", "hornet", "fly", "beetle", "ant ", "bug", "moth", "spider", "scorpion", "arachne", "diremite", "mosquito", "ladybird"))
-            (art, colour) = (new[] { "..WW........", ".WWWW.......", "..WWWaaaAA..", ".aaaAAAaAEA.", "aAAaaAAaAAAA", ".aAAAAAaAAW.", "..a.a.a.a...", ".a..a..a.a.." }, new(0.93f, 0.72f, 0.2f));
-        else if (Is("morbol", "flytrap", "treant", "sapling", "mandragora", "ochu", "sprout", "onion", "tomato", "cactuar", "funguar", "mushroom"))
-            (art, colour) = (new[] { "...a..a.....", "..aa.aa.a...", "...aaaaa....", "..AAAAAAAA..", ".AAAAAEAAEA.", ".AAAAAAAAAA.", ".AAAAAWEWEW.", "..AAAAAAAA..", "..A.AA.AA...", ".A..A...A..." }, new(0.42f, 0.72f, 0.32f));
-        else if (Is("bat", "hawk", "vulture", "eagle", "bird", "dodo", "cockatrice", "apkallu", "puk", "imp", "gargoyle", "wyvern", "moa", "vulture", "condor", "crow"))
-            (art, colour) = (new[] { "aa..........", "aaaa........", ".aaaa..AAA..", "..aaaaAAAEA.", "...AAAAAAAWW", "..AAAAAAAA..", ".aa.AAAAA...", "......W.W..." }, new(0.66f, 0.45f, 0.7f));
-        else if (Is("ghost", "wraith", "spirit", "shade", "phantom", "skeleton", "bones", "corpse", "zombie", "spectre"))
-            (art, colour) = (new[] { "...AAAAAA...", "..AAAAAAAA..", ".AAAEEAAEEA.", ".AAAEEAAEEA.", ".AAAAAAAAAA.", ".AAAAAEEAAA.", ".AAAAAAAAAA.", ".AaAAaAAaAA.", ".a..a..a..a." }, new(0.82f, 0.86f, 0.95f));
-        else if (Is("golem", "sentry", "drone", "mech", "node", "clockwork", "magitek", "reaper", "weapon"))
-            (art, colour) = (new[] { "...aAAAAa...", "...AEAAEA...", "...AAAAAA...", "AA.aaaaaa.AA", "AAAAAAAAAAAA", "AA.AAAAAA.AA", "aa.AAaaAA.aa", "...AA..AA...", "..aaa..aaa.." }, new(0.62f, 0.62f, 0.66f));
-        else if (Is("lizard", "snake", "serpent", "drake", "dragon", "gecko", "toad", "frog", "turtle", "adamantoise", "raptor", "crocodile", "peiste", "ziz", "basilisk", "salamander"))
-            (art, colour) = (new[] { "........AAA.", ".......AAAEA", ".......AAAAA", "a.....AAAWW.", "aa..AAAAAA..", ".aaAAAAAAA..", "..AAAAAAAA..", "..aa..a.aa.." }, new(0.35f, 0.68f, 0.5f));
-        else if (Is("crab", "clam", "megalocrab", "lobster", "shrimp", "fish", "shark", "piranha", "octopus", "jellyfish"))
-            (art, colour) = (new[] { "AA........AA", "A.A.E..E.A.A", "AA..a..a..AA", ".A.AAAAAA.A.", "..AAAAAAAA..", "..aaaaaaaa..", ".a.a.aa.a.a." }, new(0.9f, 0.42f, 0.34f));
-        else if (Is("goblin", "kobold", "amalj", "sahagin", "qiqirn", "ixal", "sylph", "moogle", "bandit", "soldier", "thief", "warrior", "mage", "hunter", "guard", "pirate"))
-            (art, colour) = (new[] { "...AAAAA....", "..aAAAAAa...", "...AAAEAE...", "...AAAAAA...", "....aWWa....", "..aaaaaaa...", "..A.aaa.AA..", "....aaa.....", "...aa.aa....", "...aa.aa...." }, new(0.5f, 0.66f, 0.36f));
-        else
-            // Anything else walks on four legs.
-            (art, colour) = (new[] { "........a.a.", "a.......AAA.", "a......AAAEA", ".a.....AAAAA", "..AAAAAAAAW.", "..AAAAAAAA..", "..AAAAAAAA..", "..aa....aa..", "..a.a...a.a." }, new(0.72f, 0.52f, 0.34f));
-
-        // Colours named in its name win.
-        if (Is("red", "fire", "flame", "scarlet"))
-            colour = new(0.88f, 0.34f, 0.28f);
-        else if (Is("blue", "ice", "frost", "water"))
-            colour = new(0.38f, 0.58f, 0.92f);
-        else if (Is("black", "dark", "shadow"))
-            colour = new(0.34f, 0.3f, 0.4f);
-        else if (Is("white", "snow"))
-            colour = new(0.92f, 0.92f, 0.96f);
-        else if (Is("green", "forest", "moss"))
-            colour = new(0.38f, 0.7f, 0.36f);
-        else if (Is("gold", "yellow", "sand", "dune"))
-            colour = new(0.9f, 0.74f, 0.36f);
-
-        return (art, colour);
-    }
+        // Slime
+        (new[] { "....AAAA....", "..AAAAAAAA..", ".AWAAAAAAAA.", ".AAAAAEAAEA.", "AAAAAAEAAEAA", "AAAAAAAAAAAA", "aaaaaaaaaaaa" }, new(0.4f, 0.75f, 0.95f)),
+        // Insect
+        (new[] { "..WW........", ".WWWW.......", "..WWWaaaAA..", ".aaaAAAaAEA.", "aAAaaAAaAAAA", ".aAAAAAaAAW.", "..a.a.a.a...", ".a..a..a.a.." }, new(0.93f, 0.72f, 0.2f)),
+        // Plant
+        (new[] { "...a..a.....", "..aa.aa.a...", "...aaaaa....", "..AAAAAAAA..", ".AAAAAEAAEA.", ".AAAAAAAAAA.", ".AAAAAWEWEW.", "..AAAAAAAA..", "..A.AA.AA...", ".A..A...A..." }, new(0.42f, 0.72f, 0.32f)),
+        // Flyer
+        (new[] { "aa..........", "aaaa........", ".aaaa..AAA..", "..aaaaAAAEA.", "...AAAAAAAWW", "..AAAAAAAA..", ".aa.AAAAA...", "......W.W..." }, new(0.66f, 0.45f, 0.7f)),
+        // Spirit
+        (new[] { "...AAAAAA...", "..AAAAAAAA..", ".AAAEEAAEEA.", ".AAAEEAAEEA.", ".AAAAAAAAAA.", ".AAAAAEEAAA.", ".AAAAAAAAAA.", ".AaAAaAAaAA.", ".a..a..a..a." }, new(0.82f, 0.86f, 0.95f)),
+        // Machine
+        (new[] { "...aAAAAa...", "...AEAAEA...", "...AAAAAA...", "AA.aaaaaa.AA", "AAAAAAAAAAAA", "AA.AAAAAA.AA", "aa.AAaaAA.aa", "...AA..AA...", "..aaa..aaa.." }, new(0.62f, 0.62f, 0.66f)),
+        // Reptile
+        (new[] { "........AAA.", ".......AAAEA", ".......AAAAA", "a.....AAAWW.", "aa..AAAAAA..", ".aaAAAAAAA..", "..AAAAAAAA..", "..aa..a.aa.." }, new(0.35f, 0.68f, 0.5f)),
+        // Sea creature
+        (new[] { "AA........AA", "A.A.E..E.A.A", "AA..a..a..AA", ".A.AAAAAA.A.", "..AAAAAAAA..", "..aaaaaaaa..", ".a.a.aa.a.a." }, new(0.9f, 0.42f, 0.34f)),
+        // Humanoid
+        (new[] { "...AAAAA....", "..aAAAAAa...", "...AAAEAE...", "...AAAAAA...", "....aWWa....", "..aaaaaaa...", "..A.aaa.AA..", "....aaa.....", "...aa.aa....", "...aa.aa...." }, new(0.5f, 0.66f, 0.36f)),
+        // Beast
+        (new[] { "........a.a.", "a.......AAA.", "a......AAAEA", ".a.....AAAAA", "..AAAAAAAAW.", "..AAAAAAAA..", "..AAAAAAAA..", "..aa....aa..", "..a.a...a.a." }, new(0.72f, 0.52f, 0.34f)),
+    };
 
     // The thing being worked at, to the left of the character, on the same ground. body is where the character stands.
     private void DrawSelfProp(ImDrawListPtr draw, Vector2 body, float pixel, SelfPose pose, float alpha)
@@ -130,7 +104,7 @@ public sealed partial class MapSidebarWindow
             SelfWork.Mine => (SelfRock, default(Vector3)),
             SelfWork.Chop => (SelfTree, default),
             SelfWork.Fish => (SelfPond, default),
-            _ => SelfMonster(selfFoe),
+            _ => SelfFoes[selfFoe],
         };
         var wide = art[0].Length;
         // A blow knocks it back a pixel; a creature also lunges between blows.

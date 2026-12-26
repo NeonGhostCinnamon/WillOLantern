@@ -8,6 +8,8 @@ using Dalamud.Game.ClientState.Objects.SubKinds;
 using Dalamud.Interface.Utility;
 using FFXIVClientStructs.FFXIV.Client.UI;
 using FFXIVClientStructs.FFXIV.Client.UI.Agent;
+using FFXIVClientStructs.FFXIV.Client.UI.Info;
+using Character = FFXIVClientStructs.FFXIV.Client.Game.Character.Character;
 using GameObject = FFXIVClientStructs.FFXIV.Client.Game.Object.GameObject;
 using TargetSystem = FFXIVClientStructs.FFXIV.Client.Game.Control.TargetSystem;
 
@@ -27,9 +29,19 @@ public sealed partial class MapSidebarWindow
 
         return objectTable.OfType<IPlayerCharacter>()
             .Where(p => p.GameObjectId != me.GameObjectId
-                && (config.PlayerRadius == 0 || Vector3.Distance(me.Position, p.Position) <= config.PlayerRadius))
+                && (config.PlayerRadius == 0 || Vector3.Distance(me.Position, p.Position) <= config.PlayerRadius)
+                && !(config.HideBlacklisted && Blacklisted(p)))
             .OrderBy(p => Vector3.DistanceSquared(me.Position, p.Position))
             .ToList();
+    }
+
+    // Asks the game's own blacklist, which covers a whole account or a single character.
+    private static unsafe bool Blacklisted(IPlayerCharacter player)
+    {
+        var blacklist = InfoProxyBlacklist.Instance();
+        var chara = (Character*)player.Address;
+        return blacklist != null && chara != null
+            && blacklist->GetBlockResultType(chara->AccountId, chara->ContentId) != InfoProxyBlacklist.BlockResultType.NotBlocked;
     }
 
     private sealed record Nearby(ulong Id, string Name, Vector3 At, int Group);
@@ -99,6 +111,12 @@ public sealed partial class MapSidebarWindow
         if (ImGui.MenuItem("Alphabetical", string.Empty, config.PlayersByName))
         {
             config.PlayersByName = true;
+            saveConfig();
+        }
+
+        if (ImGui.MenuItem("Hide blacklisted players", string.Empty, config.HideBlacklisted))
+        {
+            (config.HideBlacklisted, listedAt, heldPlayers) = (!config.HideBlacklisted, 0, null);
             saveConfig();
         }
 

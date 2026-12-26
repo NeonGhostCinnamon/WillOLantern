@@ -722,6 +722,8 @@ public sealed class SettingsWindow : IDisposable
 
         ImGui.Dummy(new Vector2(0, S(4)));
         Check("Show the sky card at the top of the list", config.SkyCard, v => config.SkyCard = v);
+        Check("Auto close Will-o-Lantern in dungeons, trials and raids", config.MinimizeInDuties, v => config.MinimizeInDuties = v);
+        Theme.Wrapped("It shrinks to its narrow bar. Press + to open it any time.", Theme.Muted);
     }
 
     private static readonly (string Id, string Name)[] SidebarLists =
@@ -747,6 +749,7 @@ public sealed class SettingsWindow : IDisposable
         if (set)
             Save();
         Theme.Wrapped("0 lists everyone the game has around you. A distance lists only those that close.", Theme.Muted);
+        Check("Hide blacklisted players", config.HideBlacklisted, v => config.HideBlacklisted = v);
     }
 
     private void DrawLists()

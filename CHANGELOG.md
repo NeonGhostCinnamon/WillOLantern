@@ -2,6 +2,17 @@
 
 The section for the version being released is what appears on the GitHub release, in the plugin installer and on Discord.
 
+## 1.0.1
+
+- Auto close in dungeons, trials and raids: the list shrinks to its bar and you can still open it. On by default.
+- The small Lantern window hides while the list is minimized
+- Everything Lantern is running stops when your queue pops or you enter a dungeon, trial or raid
+- New "Hide blacklisted players" setting for the Players tab, on by default
+- Your pixel self fights a random monster whenever you're in combat
+- Fixed your pixel self getting stuck when dragged on the card
+- Move arrows and sliders for your pixel self off the card too, and a dot marks its middle
+- Special thanks to the player who reported that blacklisted people were showing
+
 ## 1.0.0
 
 - Automation is now off by default: turn it on in Settings, under General, if you accept the risk. Walking to people and monsters works without it.

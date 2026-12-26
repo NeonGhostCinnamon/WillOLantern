@@ -181,6 +181,9 @@ public sealed class Configuration : IPluginConfiguration
     public int PlayerRadius { get; set; }
     public bool PlayersByName { get; set; }
 
+    /// <summary>People on your in-game blacklist are left out of the Players tab.</summary>
+    public bool HideBlacklisted { get; set; } = true;
+
     /// <summary>Walking, teleporting, fighting, gathering and hand-off. Off until you turn it on yourself.</summary>
     public bool AutomationOn { get; set; }
 
@@ -294,6 +297,9 @@ public sealed class Configuration : IPluginConfiguration
 
     /// <summary>The sidebar is folded down to its header.</summary>
     public bool ListMinimized { get; set; }
+
+    /// <summary>In dungeons, trials and raids the list starts as its narrow bar; you can still expand it.</summary>
+    public bool MinimizeInDuties { get; set; } = true;
 
     /// <summary>Name colours, by group key; missing means the same as the icon.</summary>
     public Dictionary<string, Vector4> EntryNameColors { get; set; } = new();

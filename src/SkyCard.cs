@@ -534,8 +534,10 @@ public sealed partial class MapSidebarWindow
             {
                 // Your pixel self has a spot of its own for each card shape, and starts from where it stands.
                 var key = cardDragged == "me" ? meKey : $"{template}:{cardDragged}";
-                config.CardMoves[key] = config.CardMoves.GetValueOrDefault(key, cardDragged == "me" ? meShare : Vector2.Zero)
-                    + (ImGui.GetIO().MouseDelta / size);
+                if (cardDragged == "me")
+                    PetOnCard(partSpots["me"].At + ImGui.GetIO().MouseDelta);
+                else
+                    config.CardMoves[key] = config.CardMoves.GetValueOrDefault(key) + (ImGui.GetIO().MouseDelta / size);
             }
             else if (cardDragged.Length > 0)
             {
@@ -1016,8 +1018,6 @@ public sealed partial class MapSidebarWindow
         if (menuPart == "me" && config.CardMe)
         {
             MenuTitle("Editing: Your pixel self");
-            DrawMoveButtons("me");
-            ImGui.Separator();
             DrawSelfOptions();
             ImGui.Separator();
             if (MenuRow(Dalamud.Interface.FontAwesomeIcon.EyeSlash, "Hide your pixel self", danger: true))

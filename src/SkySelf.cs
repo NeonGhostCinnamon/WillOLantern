@@ -490,6 +490,12 @@ public sealed partial class MapSidebarWindow
     private void DrawSelfOptions()
     {
         var bar = 150f * Dalamud.Interface.Utility.ImGuiHelpers.GlobalScale;
+        selfOptionsAt = ImGui.GetTime();
+        if (config.CardMeFree)
+            DrawPetMove();
+        else
+            DrawMoveButtons("me");
+        ImGui.Separator();
         var home = !config.CardMeFree ? 0 : config.CardMeOnMap ? 2 : 1;
         ImGui.SetNextItemWidth(bar);
         if (Chevrons.Combo("Where##self", ref home, "On the card\0Anywhere on screen\0Locked to the map\0"))

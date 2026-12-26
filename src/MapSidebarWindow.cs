@@ -3,6 +3,7 @@ using System.Diagnostics;
 using Dalamud.Interface.ManagedFontAtlas;
 using System.Numerics;
 using Dalamud.Bindings.ImGui;
+using Dalamud.Game.ClientState.Conditions;
 using Dalamud.Game.ClientState.Fates;
 using Dalamud.Game.ClientState.Objects;
 using Dalamud.Plugin.Services;
@@ -379,8 +380,61 @@ public sealed partial class MapSidebarWindow
         ImGui.SetCursorScreenPos(after);
     }
 
+    // In a dungeon, trial or raid: which place was last looked up, what it is, and whether you've opened the list there.
+    private uint dutyPlace;
+    private bool dutyKind;
+    private bool dutyOpened;
+    private bool wasMinimized;
+
+    // Inside a dungeon, trial or raid.
+    private bool InDuty
+    {
+        get
+        {
+            var place = clientState.TerritoryType;
+            if (place != dutyPlace)
+            {
+                dutyPlace = place;
+                dutyOpened = false;
+                // By the game's own English names: Dungeons, Deep Dungeons, Trials, Raids, Ultimate Raids and the like.
+                var kind = dataManager.GetExcelSheet<Lumina.Excel.Sheets.TerritoryType>(Dalamud.Game.ClientLanguage.English)
+                    .GetRowOrDefault(place)?.ContentFinderCondition.ValueNullable?.ContentType.ValueNullable?.Name.ExtractText() ?? string.Empty;
+                dutyKind = kind.Contains("Dungeon", StringComparison.OrdinalIgnoreCase) || kind.Contains("Raid", StringComparison.OrdinalIgnoreCase)
+                    || kind.Contains("Trial", StringComparison.OrdinalIgnoreCase);
+            }
+
+            return dutyKind && condition[ConditionFlag.BoundByDuty];
+        }
+    }
+
+    private bool InDutyToClose => InDuty && config.MinimizeInDuties;
+
+    private bool wasInDuty;
+
+    // Only when something of Lantern's is going: stopping the path otherwise would also stop another plugin's walking.
+    public void StopForDuty(string why)
+    {
+        var going = farm.Name != null || gather.Active || fish.Active || Fates.Active || attune.Active || Patrol.Active
+            || repairing.Active || Handing || choices.Count > 0 || awaiting != null || askedQuestionable || errand != null
+            || markJob != null || travel != null || (movingGroup != null && navigation.Destination != null);
+        if (!going)
+            return;
+
+        log.Information("[Duty] Stopping everything: {0}.", why);
+        StopAll();
+        navStatus = "Stopped for your duty.";
+    }
+
+    // Your own choice, except in a dungeon, trial or raid, where it's closed until you open it.
+    private bool Minimized => InDutyToClose ? !dutyOpened : config.ListMinimized;
+
     private void DrawSidebar(Vector2 mapPos, Vector2 mapSize)
     {
+        // Opening up again puts an undocked window back to its size.
+        var minimized = Minimized;
+        if (wasMinimized && !minimized)
+            restoreOnce = true;
+        wasMinimized = minimized;
         using var theme = Theme.Scope();
         // Its own header instead of a title bar, like the other Will-o windows. Minimizing keeps the marks on the map.
         // Only the lists inside scroll, never the window itself (the width grip would otherwise give it a scrollbar).
@@ -397,7 +451,7 @@ public sealed partial class MapSidebarWindow
         else
         {
             var broad = Math.Clamp(config.ListWidth, NarrowestList, WidestList);
-            var wide = config.ListMinimized ? MinimizedWidth : broad;
+            var wide = Minimized ? MinimizedWidth : broad;
             var x = config.Dock == SidebarDock.Left ? mapPos.X - wide - 8f : mapPos.X + mapSize.X + 8f;
             ImGui.SetNextWindowPos(new Vector2(x, mapPos.Y), ImGuiCond.Always);
             // Height follows the map; width is yours, dragged by the grip on the side away from the map.
@@ -410,6 +464,7 @@ public sealed partial class MapSidebarWindow
         {
             config.ExpandList = false;
             config.ListMinimized = false;
+            dutyOpened = true;
             saveConfig();
         }
 
@@ -423,7 +478,7 @@ public sealed partial class MapSidebarWindow
         }
 
         // Minimized, the window is a narrow bar standing beside the map. The undocked size comes back afterwards.
-        if (config.ListMinimized)
+        if (Minimized)
         {
             ImGui.SetNextWindowSize(new Vector2(MinimizedWidth, 0f), ImGuiCond.Always);
             flags |= ImGuiWindowFlags.NoResize | ImGuiWindowFlags.NoScrollbar;
@@ -433,7 +488,7 @@ public sealed partial class MapSidebarWindow
             ImGui.SetNextWindowSize(size, ImGuiCond.Always);
         }
 
-        if (!config.ListMinimized)
+        if (!Minimized)
             restoreOnce = false;
 
         var open = ImGui.Begin(id, flags);
@@ -443,15 +498,18 @@ public sealed partial class MapSidebarWindow
             return;
         }
 
-        if (!config.ListMinimized && config.Dock != SidebarDock.Undocked)
+        if (!Minimized && config.Dock != SidebarDock.Undocked)
             DrawWidthGrip(config.Dock == SidebarDock.Left);
 
+        if (!Minimized && !restoreOnce)
+            restoreSize = ImGui.GetWindowSize();
+
         Seasons.Decorate();
-        if (config.ListMinimized)
+        if (Minimized)
             DrawUprightTitle();
         else
             DrawTitle();
-        if (config.ListMinimized)
+        if (Minimized)
         {
             ImGui.End();
             return;
@@ -601,7 +659,7 @@ public sealed partial class MapSidebarWindow
     private void DrawStatusPanel(Vector2 mapPos, Vector2 mapSize)
     {
         var ticked = InOrder().Where(groupedEntities.ContainsKey).Select(k => groupedEntities[k]).ToList();
-        if (!config.ShowStatusPanel)
+        if (!config.ShowStatusPanel || Minimized)
             return;
 
         using var theme = Theme.Scope();
@@ -2323,7 +2381,7 @@ public sealed partial class MapSidebarWindow
         DrawMinimizeButton(button);
 
         ImGui.SetCursorPos(new Vector2(after.X, Math.Max(after.Y, top.Y + button)));
-        if (!config.ListMinimized)
+        if (!Minimized)
             Theme.AccentBar();
     }
 
@@ -2361,16 +2419,21 @@ public sealed partial class MapSidebarWindow
 
     private void DrawMinimizeButton(float button)
     {
-        var minimized = config.ListMinimized;
+        var minimized = Minimized;
         if (Theme.IconCircle("##min", minimized ? FontAwesomeIcon.Plus : FontAwesomeIcon.Minus, Theme.Text, button))
         {
-            if (!minimized)
-                restoreSize = ImGui.GetWindowSize();
+            // In a dungeon, trial or raid it's only for this visit; your usual choice stays as it was.
+            if (InDutyToClose)
+            {
+                dutyOpened = minimized;
+            }
             else
-                restoreOnce = true;
-            config.ListMinimized = !minimized;
-            saveConfig();
-            log.Information("[Lists] Sidebar {0}.", config.ListMinimized ? "minimized" : "expanded");
+            {
+                config.ListMinimized = !minimized;
+                saveConfig();
+            }
+
+            log.Information("[Lists] Sidebar {0}.", minimized ? "expanded" : "minimized");
         }
 
         if (ImGui.IsItemHovered())
@@ -2676,6 +2739,11 @@ public sealed partial class MapSidebarWindow
     /// <summary>Called every frame: once a teleport lands and vnavmesh is ready, heads to the favourite.</summary>
     public void Tick()
     {
+        var inDuty = InDuty;
+        if (inDuty && !wasInDuty)
+            StopForDuty("you're in a duty");
+        wasInDuty = inDuty;
+
         if (Manual && !wasManual)
         {
             stoppedHere = true;

@@ -38,6 +38,10 @@ public sealed partial class MapSidebarWindow
     private bool petDragged;
     private Vector2 petFrom;
     private Vector2 petGrip;
+    // Where on it you took hold, counted from its spot on the card.
+    private Vector2 petCardGrip;
+    // When its options were last on screen.
+    private double selfOptionsAt = -1;
 
     private void PetGrab(Vector2 shownAt)
     {
@@ -45,6 +49,19 @@ public sealed partial class MapSidebarWindow
         petDragged = false;
         petFrom = ImGui.GetMousePos();
         petGrip = petFrom - shownAt;
+        petCardGrip = partSpots.TryGetValue("me", out var spot) ? petFrom - spot.At : petGrip;
+    }
+
+    // Puts it on the card, no farther past an edge than it can show, so nothing extra is ever stored to drag back.
+    private void PetOnCard(Vector2 to)
+    {
+        if (!partSpots.TryGetValue("me", out var spot) || cardSize.X <= 0f || cardSize.Y <= 0f)
+            return;
+
+        var low = cardWholeMin - (spot.Size * 0.4f);
+        to = Vector2.Clamp(to, low, Vector2.Max(low, cardWholeMax - (spot.Size * 0.35f)));
+        config.CardMoves[meKey] = (to - spot.Base) / cardSize;
+        partSpots["me"] = (spot.Base, to, spot.Size);
     }
 
     // Follows the mouse once it has moved a little; let go without moving and that was a click.
@@ -60,18 +77,14 @@ public sealed partial class MapSidebarWindow
         if (petDragged && !config.CardMeFree && (config.CardMeInside || overCard) && cardSize.X > 0f)
         {
             // Over the card (or kept inside it), dragging moves it about there; pulled off the card, it goes free.
-            // The first drag starts from where it stands, not from the corner it's measured from.
-            config.CardMoves[meKey] = config.CardMoves.GetValueOrDefault(meKey, meShare) + (ImGui.GetIO().MouseDelta / cardSize);
+            // It stays under the mouse where you took hold of it.
+            PetOnCard(mouse - petCardGrip);
         }
         else if (petDragged)
         {
             var (from, over) = PetGround();
             config.CardMeFree = true;
-            var spot = Vector2.Clamp((mouse - petGrip - from) / over, Vector2.Zero, new Vector2(0.97f));
-            if (config.CardMeOnMap)
-                config.CardMeMapSpot = spot;
-            else
-                config.CardMeSpot = spot;
+            PetPut(mouse - petGrip - from, over);
         }
 
         if (ImGui.IsMouseDown(ImGuiMouseButton.Left))
@@ -88,6 +101,49 @@ public sealed partial class MapSidebarWindow
         var tricks = Enum.GetValues<SelfTrick>().Length;
         selfTrick = (SelfTrick)(((int)selfTrick + 1 + selfChance.Next(tricks - 1)) % tricks);
         selfTrickAt = ImGui.GetTime();
+    }
+
+    // Its size off the card.
+    private Vector2 PetSize() => new Vector2(SelfWide, SelfHigh) * Math.Max(1f, config.CardMeZoom * Dalamud.Interface.Utility.ImGuiHelpers.GlobalScale);
+
+    // Stores a spot off the card, counted from the top left of what it's placed against.
+    private void PetPut(Vector2 to, Vector2 over)
+    {
+        var spot = Vector2.Clamp(to, Vector2.Zero, Vector2.Max(over - PetSize(), Vector2.Zero)) / over;
+        if (config.CardMeOnMap)
+            config.CardMeMapSpot = spot;
+        else
+            config.CardMeSpot = spot;
+    }
+
+    // Arrows and sliders for it off the card.
+    private void DrawPetMove()
+    {
+        var (_, over) = PetGround();
+        var scale = Dalamud.Interface.Utility.ImGuiHelpers.GlobalScale;
+        var room = Vector2.Max(over - PetSize(), Vector2.Zero);
+        var now = Vector2.Clamp((config.CardMeOnMap ? config.CardMeMapSpot : config.CardMeSpot) * over, Vector2.Zero, room) / scale;
+        var (x, y) = ((int)MathF.Round(now.X), (int)MathF.Round(now.Y));
+        // Shift makes the arrows step by 10.
+        if (Sliders.Pad("petmove", ref x, ref y, 0, (int)(room.X / scale), 0, (int)(room.Y / scale), ImGui.GetIO().KeyShift ? 10 : 1, out var done))
+            PetPut(new Vector2(x, y) * scale, over);
+        if (done)
+            saveConfig();
+    }
+
+    // A big dot on its middle, while the mouse is on it, you're dragging it or its options are open.
+    private void DrawPetMiddle(Vector2 at, float pixel)
+    {
+        var size = new Vector2(SelfWide, SelfHigh) * pixel;
+        var mouse = ImGui.GetMousePos();
+        var over = ImGui.IsWindowHovered() && mouse.X >= at.X && mouse.Y >= at.Y && mouse.X < at.X + size.X && mouse.Y < at.Y + size.Y;
+        if (!over && !petHeld && ImGui.GetTime() - selfOptionsAt > 0.1)
+            return;
+
+        var scale = Dalamud.Interface.Utility.ImGuiHelpers.GlobalScale;
+        var draw = ImGui.GetForegroundDrawList();
+        draw.AddCircleFilled(at + (size / 2f), 6f * scale, ImGui.GetColorU32(Theme.Pink));
+        draw.AddCircle(at + (size / 2f), 6f * scale, ImGui.GetColorU32(Vector4.One), 0, 2f * scale);
     }
 
     // What it's placed against off the card: the map when locked to it, else the whole screen.
@@ -284,6 +340,7 @@ public sealed partial class MapSidebarWindow
 
         if (playing)
             DrawTrickExtras(draw, shown, pixel, into, alpha);
+        DrawPetMiddle(shown, pixel);
         return shown;
     }
 

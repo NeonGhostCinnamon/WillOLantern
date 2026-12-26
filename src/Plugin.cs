@@ -114,12 +114,15 @@ public sealed class Plugin : IDalamudPlugin
         {
             HelpMessage = "Show or hide the map list. Also: stop, pause, resume, fate.",
         });
+        clientState.CfPop += OnQueuePop;
         pluginInterface.UiBuilder.Draw += Draw;
         pluginInterface.UiBuilder.OpenMainUi += ToggleSidebar;
         pluginInterface.UiBuilder.OpenConfigUi += OpenSettings;
 
         log.Information("Will-o-Lantern {0} loaded. Use {1} to toggle the sidebar.", Version, CommandName);
     }
+
+    private void OnQueuePop(Lumina.Excel.Sheets.ContentFinderCondition duty) => sidebar.StopForDuty("your queue popped");
 
     private static string Version => typeof(Plugin).Assembly.GetName().Version?.ToString() ?? "unknown";
 
@@ -213,6 +216,7 @@ public sealed class Plugin : IDalamudPlugin
     {
         // First, so nothing is drawn or ticked while it is being taken apart.
         pluginInterface.UiBuilder.Draw -= Draw;
+        clientState.CfPop -= OnQueuePop;
         Fonts.Clear();
         farm.Stop();
         gather.Stop();
