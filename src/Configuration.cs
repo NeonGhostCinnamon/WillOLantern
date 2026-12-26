@@ -90,6 +90,14 @@ public sealed class MarkBorder
     public float Width { get; set; } = 1f;
 }
 
+public sealed class QuickButton
+{
+    public string Name { get; set; } = string.Empty;
+    public string Command { get; set; } = string.Empty;
+    public int Icon { get; set; }
+    public string Id { get; set; } = System.Guid.NewGuid().ToString("N");
+}
+
 /// <summary>Saved settings.</summary>
 public sealed class Configuration : IPluginConfiguration
 {
@@ -102,7 +110,10 @@ public sealed class Configuration : IPluginConfiguration
     /// <summary>Which of them is on, when the theme is Custom.</summary>
     public string CustomThemeName { get; set; } = "";
 
+    /// <summary>The season's background items; the holidays' are switched by HolidayDecorations.</summary>
     public bool SeasonDecorations { get; set; } = true;
+    /// <summary>Holidays' items, your own holidays included. Null until first set: it starts as the seasons are.</summary>
+    public bool? HolidayDecorations { get; set; }
 
     public int SeasonSpeed { get; set; } = 15;
     public bool SeasonRotate { get; set; } = true;
@@ -155,6 +166,80 @@ public sealed class Configuration : IPluginConfiguration
     /// <summary>Lists left out of the sidebar.</summary>
     public HashSet<string> HiddenLists { get; set; } = new();
 
+    /// <summary>The last version whose welcome or changes card was closed.</summary>
+    public string SeenVersion { get; set; } = string.Empty;
+
+    /// <summary>What does a quest for you: "questionable", "custom", or empty to only walk there.</summary>
+    public string QuestPlugin { get; set; } = "questionable";
+
+    public string QuestCommand { get; set; } = string.Empty;
+
+    /// <summary>Lists with nothing in them keep their row.</summary>
+    public bool ShowEmptyLists { get; set; }
+
+    /// <summary>Players farther than this many yalms aren't listed; 0 lists everyone around you.</summary>
+    public int PlayerRadius { get; set; }
+    public bool PlayersByName { get; set; }
+
+    /// <summary>Walking, teleporting, fighting, gathering and hand-off. Off until you turn it on yourself.</summary>
+    public bool AutomationOn { get; set; }
+
+    /// <summary>Lists, markers and timers only.</summary>
+    [Newtonsoft.Json.JsonIgnore]
+    public bool NoAutomation { get => !AutomationOn; set => AutomationOn = !value; }
+
+    /// <summary>What's said wherever automation can be turned on.</summary>
+    public const string AutomationWarning = "Warning: automation is against Final Fantasy XIV's rules and using it can get your account banned. "
+        + "It's at your own risk, and please don't get in touch about problems with the automated features.";
+
+    /// <summary>The game timers listed under Tools, and those you're told about.</summary>
+    public List<string> ListTimers { get; set; } = new();
+
+    public HashSet<string> TimerBells { get; set; } = new();
+
+    public Dictionary<string, TimerOption> TimerOptions { get; set; } = new();
+
+    /// <summary>Your own wording for a timer, by which timer it is.</summary>
+    public Dictionary<string, string> TimerLabels { get; set; } = new();
+
+    /// <summary>Which summoning bell the retainer timer takes you to, and the one you saved.</summary>
+    public int BellChoice { get; set; }
+
+    /// <summary>When the next Firmament Fête was, as last read in the Firmament.</summary>
+    public long FeteAt { get; set; }
+
+    public uint BellZone { get; set; }
+    public System.Numerics.Vector3 BellSpot { get; set; }
+
+    /// <summary>Set once hunt bills are picked from here, so the Lantern window lists them.</summary>
+    public bool BillsInLantern { get; set; }
+
+    /// <summary>How wide the list beside the map is.</summary>
+    public float ListWidth { get; set; } = 240f;
+
+    /// <summary>Said no to being offered Will-o-Patchwisp.</summary>
+    public bool SkipPatchwisp { get; set; }
+
+    public bool ShowWhatsNew { get; set; } = true;
+
+    /// <summary>Leaves the Aether Currents list out in zones where every one is already attuned.</summary>
+    public bool HideFoundCrystals { get; set; }
+
+    /// <summary>How the quest list is ordered: level, name, nearest, level from the top.</summary>
+    public int QuestSort { get; set; }
+
+    /// <summary>Aetherytes starred for quick teleport, as "id-part".</summary>
+    public List<string> TeleportFavourites { get; set; } = new();
+
+    /// <summary>The card's sky: 0 follows the time, 1 always day, 2 always night.</summary>
+    public int CardSky { get; set; }
+
+    /// <summary>A weather the card always shows; 0 follows the zone.</summary>
+    public uint CardFixedWeather { get; set; }
+
+    /// <summary>A see-through patch behind each line of the card's text.</summary>
+    public bool CardShade { get; set; }
+
     public bool ShowOnMinimap { get; set; } = true;
 
     public bool UseMount { get; set; } = true;
@@ -183,10 +268,26 @@ public sealed class Configuration : IPluginConfiguration
     /// <summary>Icons for entries, by group key, in place of the dot.</summary>
     public Dictionary<string, string> EntryIcons { get; set; } = new();
 
-    /// <summary>Chat line and pop-up when an A or S rank hunt mark is near.</summary>
+    /// <summary>An icon picked for a whole category.</summary>
+    public Dictionary<EntityCategory, string> ListIcons { get; set; } = new();
+
+    /// <summary>Icon size (X) and name size (Y) picked for a whole category.</summary>
+    public Dictionary<EntityCategory, Vector2> ListSizes { get; set; } = new();
+
+    /// <summary>Chat line and pop-up, and a sound, when an A rank hunt mark is near.</summary>
     public bool HuntAlertText { get; set; }
 
     public bool HuntAlertSound { get; set; } = true;
+
+    /// <summary>The same for S ranks. Not set yet, they follow what was chosen for both before.</summary>
+    public bool? HuntSText { get; set; }
+
+    public bool? HuntSSound { get; set; }
+
+    /// <summary>When a FATE appears in the zone you're in.</summary>
+    public bool FateAlertText { get; set; }
+
+    public bool FateAlertSound { get; set; }
 
     /// <summary>Kills per monster when farming all favourites.</summary>
     public int FavouriteKills { get; set; } = 10;
@@ -202,6 +303,12 @@ public sealed class Configuration : IPluginConfiguration
 
     /// <summary>The panel on the map also shows the farm goal and session.</summary>
     public bool StatusExpanded { get; set; }
+    /// <summary>What the Lantern window lists when nothing is running.</summary>
+    public bool PanelShowTimers { get; set; } = true;
+    public bool PanelShowBills { get; set; } = true;
+    public bool PanelShowTicked { get; set; } = true;
+    public bool PanelShowButtons { get; set; } = true;
+    public bool PanelShowSummary { get; set; } = true;
 
     public MapCorner StatusCorner { get; set; } = MapCorner.UpperRight;
 
@@ -230,6 +337,134 @@ public sealed class Configuration : IPluginConfiguration
     /// <summary>Named groups of ticked entries, by group key.</summary>
     public Dictionary<string, List<string>> SavedSets { get; set; } = new();
 
+    /// <summary>Your own buttons on the quickbar, and whether the + to add one shows.</summary>
+    public List<QuickButton> QuickButtons { get; set; } = new();
+    public bool QuickAdd { get; set; } = true;
+    // The order you dragged them into, by name for the built-in ones and by id for yours.
+    public List<string> QuickOrder { get; set; } = new();
+
+    /// <summary>Your own tabs under Extra, and the order of everything there.</summary>
+    public List<ExtraTab> ExtraTabs { get; set; } = new();
+    public List<string> ExtraOrder { get; set; } = new();
+
+    /// <summary>The allied societies ticked to have their dailies done.</summary>
+    public HashSet<uint> Societies { get; set; } = new();
+
+    public bool SightsNowOnly { get; set; }
+
+
+    /// <summary>The card under the title with the Eorzea time, weather and where you are. Unset colours follow day and night.</summary>
+    /// <summary>The font for everything Lantern draws; 0 is Dalamud's usual one.</summary>
+    public int Font { get; set; }
+    /// <summary>The little menu's own font; 0 follows the one above.</summary>
+    public int StatusFont { get; set; }
+    /// <summary>Hunt mark ranks left out of the list: "B", "A" or "S".</summary>
+    public System.Collections.Generic.HashSet<string> HiddenRanks { get; set; } = new();
+    /// <summary>Lists whose title bar was given a look of its own.</summary>
+    public System.Collections.Generic.Dictionary<EntityCategory, HeadingStyle> ListHeadings { get; set; } = new();
+    /// <summary>The colour of headings and other pink text; null follows the theme.</summary>
+    public System.Numerics.Vector4? HeadingText { get; set; }
+    /// <summary>Lists given a font of their own.</summary>
+    public System.Collections.Generic.Dictionary<EntityCategory, int> ListFonts { get; set; } = new();
+
+    public bool SkyCard { get; set; } = true;
+    public List<Alarm> Alarms { get; set; } = new();
+    public bool CardSunMoon { get; set; } = true;
+    /// <summary>A little pixel version of your character on the sky card.</summary>
+    public bool CardMe { get; set; } = true;
+    public float CardMeZoom { get; set; } = 4f;
+    public bool CardMeWalk { get; set; } = true;
+    public bool CardMeBehind { get; set; } = true;
+    public bool CardMeFree { get; set; }
+    // Off the card and locked to the map: where on it, as a share of the map.
+    public bool CardMeOnMap { get; set; }
+    public System.Numerics.Vector2 CardMeMapSpot { get; set; } = new(0.45f, 0.4f);
+    /// <summary>Kept within the card, cut off at its edges and corners.</summary>
+    public bool CardMeInside { get; set; } = true;
+    /// <summary>Clothes take the colours of what you're wearing; off, each class's outfit keeps its own.</summary>
+    public bool CardMeGearColours { get; set; }
+    public bool CardMeStays { get; set; }
+    public System.Numerics.Vector2 CardMeSpot { get; set; } = new(0.7f, 0.7f);
+    public bool CardAnimation { get; set; } = true;
+    public bool CardTime { get; set; } = true;
+    public bool CardWeather { get; set; } = true;
+    public bool CardZone { get; set; } = true;
+    public bool CardCoords { get; set; } = true;
+    public bool CardBorder { get; set; } = true;
+    public float CardEdgeWidth { get; set; } = 1.4f;
+    public float CardRounding { get; set; } = 10f;
+    public int CardFont { get; set; }
+    public int CardTextPercent { get; set; } = 125;
+    public float CardTextWeight { get; set; }
+    /// <summary>For the card you build yourself: background, sun style, and height in lines of text.</summary>
+    public int CardArt { get; set; }
+    public int CardSunStyle { get; set; } = 1;
+    public float CardHeight { get; set; } = 4f;
+    /// <summary>The card's main clock: 0 Eorzea, 1 yours, 2 the server's.</summary>
+    public int CardClock { get; set; }
+    public int CardClocks { get; set; }
+    /// <summary>The most lines the zone name may take on the card.</summary>
+    public int CardZoneLines { get; set; } = 2;
+    public bool Card12Hour { get; set; }
+    public bool CardSeconds { get; set; }
+    public bool CardClockName { get; set; } = true;
+    public int CardTimeSize { get; set; } = 100;
+    public System.Numerics.Vector4? CardTimeColour { get; set; }
+    // The time's own stroke; null follows the rest of the card's words. A width of 0 is none.
+    public System.Numerics.Vector4? CardTimeEdge { get; set; }
+    public float? CardTimeEdgeWidth { get; set; }
+    // The coordinates, likewise; null follows the rest of the card's words.
+    public int CardCoordsSize { get; set; } = 100;
+    public System.Numerics.Vector4? CardCoordsColour { get; set; }
+    public System.Numerics.Vector4? CardCoordsEdge { get; set; }
+    public float? CardCoordsEdgeWidth { get; set; }
+    public int CardZoneSize { get; set; } = 100;
+    public System.Numerics.Vector4? CardZoneColour { get; set; }
+    public System.Numerics.Vector4? CardZoneEdge { get; set; }
+    public float? CardZoneEdgeWidth { get; set; }
+    // The weather picture: 0 as the game draws it, else the shape it sits on.
+    public int CardIconShape { get; set; }
+    public int CardIconSize { get; set; } = 100;
+    public int CardIconZoom { get; set; } = 100;
+    public System.Numerics.Vector4? CardIconTint { get; set; }
+    public System.Numerics.Vector4? CardIconPlate { get; set; }
+    public bool CardIconBorder { get; set; }
+    public System.Numerics.Vector4? CardIconBorderColour { get; set; }
+    public float CardIconBorderWidth { get; set; } = 1.5f;
+    /// <summary>Which extra timers are listed under the card, a bit for each.</summary>
+    public int CardTimers { get; set; }
+
+    /// <summary>For zones whose name you broke yourself: how many words go on the first line.</summary>
+    public Dictionary<uint, int> ZoneBreaks { get; set; } = new();
+
+    /// <summary>The listed timers: where they go, how soon one must be due to show, and their own look.</summary>
+    public int StripPlace { get; set; }
+    public bool StripPinned { get; set; }
+    public int StripWas { get; set; }
+    public int StripWithin { get; set; }
+    public bool StripSoonestFirst { get; set; }
+    public bool StripWeather { get; set; } = true;
+    public int StripSize { get; set; } = 100;
+    public System.Numerics.Vector4? StripNameColour { get; set; }
+    public System.Numerics.Vector4? StripValueColour { get; set; }
+    public System.Numerics.Vector4? StripBack { get; set; }
+    /// <summary>Your own countdowns, also listed under the card.</summary>
+    public System.Collections.Generic.List<Countdown> Countdowns { get; set; } = new();
+    /// <summary>Card looks saved under a name, to switch back to.</summary>
+    public System.Collections.Generic.Dictionary<string, string> CardLooks { get; set; } = new();
+    public int CardTemplate { get; set; } = SkyTemplates.Ring;
+    /// <summary>Parts of the card that were dragged: "template:part" to how far, as a share of the card.</summary>
+    public System.Collections.Generic.Dictionary<string, System.Numerics.Vector2> CardMoves { get; set; } = new();
+    public float CardTextEdgeWidth { get; set; } = 1f;
+
+    public bool CardOutlined { get; set; }
+    public System.Numerics.Vector4? CardTextEdge { get; set; }
+    public System.Numerics.Vector4? CardDay { get; set; }
+    public System.Numerics.Vector4? CardNight { get; set; }
+    public System.Numerics.Vector4? CardDayText { get; set; }
+    public System.Numerics.Vector4? CardNightText { get; set; }
+    public System.Numerics.Vector4? CardEdge { get; set; }
+
     public bool StopWhenBagsFull { get; set; } = true;
 
     /// <summary>Draw where you are being taken on the map.</summary>
@@ -246,7 +481,29 @@ public sealed class Configuration : IPluginConfiguration
     /// <summary>How long a killed monster's spot stays off the map.</summary>
     public int RespawnSeconds { get; set; } = 90;
 
-    public int HuntRespawnMinutes { get; set; } = 10;
+    /// <summary>Go on to the nearest other FATE when one ends.</summary>
+    /// <summary>FATE kinds (by map icon) and names that chaining leaves alone.</summary>
+    public HashSet<uint> SkipFateKinds { get; set; } = new();
+    public HashSet<string> SkipFateNames { get; set; } = new();
+    public bool PreferBonusFates { get; set; }
+    public bool ReturnWhenWaiting { get; set; }
+    /// <summary>Where FATE runs stop by themselves; 0 is never.</summary>
+    public int StopAtLevel { get; set; }
+    public int StopAfterFates { get; set; }
+    public int StopAfterMinutes { get; set; }
+    public int StopAtGems { get; set; }
+    public bool TellSound { get; set; }
+    public bool RunSound { get; set; } = true;
+    public string DiscordWebhook { get; set; } = string.Empty;
+    public List<RunRecord> RunHistory { get; set; } = new();
+    public int GearStopPercent { get; set; }
+    public uint FoodItem { get; set; }
+
+    public bool ChainFates { get; set; } = true;
+
+    /// <summary>How each category's entries are ordered: "name", "level" or "time"; missing is the usual order.</summary>
+    public Dictionary<EntityCategory, string> ListSort { get; set; } = new();
+
 
     /// <summary>The amount first offered when picking an item to gather.</summary>
     public int GatherAmount { get; set; } = 10;
@@ -334,4 +591,59 @@ public sealed class Configuration : IPluginConfiguration
     public string CombatStopCommand { get; set; } = "/rotation off";
 
     /// <summary>A Dalamud repository JSON address to check for newer versions.</summary>
+}
+
+public sealed class HeadingStyle
+{
+    public System.Numerics.Vector4? Text { get; set; }
+    public System.Numerics.Vector4? Box { get; set; }
+    public int Percent { get; set; } = 100;
+    public int Font { get; set; }
+}
+
+public sealed class ExtraTab
+{
+    public string Id { get; set; } = string.Empty;
+    public string Name { get; set; } = string.Empty;
+    public List<TabEntry> Entries { get; set; } = new();
+}
+
+/// <summary>Something from the lists kept in a tab, with the zone it was picked in.</summary>
+public sealed class TabEntry
+{
+    public string Key { get; set; } = string.Empty;
+    public uint Zone { get; set; }
+    public string Name { get; set; } = string.Empty;
+}
+
+public enum AlarmClock { Eorzea, Local, Server }
+
+public sealed class Countdown
+{
+    public string Name { get; set; } = string.Empty;
+    public int Minutes { get; set; }
+    public long Ends { get; set; }
+    public bool Rang { get; set; }
+}
+
+public sealed class TimerOption
+{
+    public bool Remind { get; set; } = true;
+    public int Before { get; set; }
+    public bool Screen { get; set; } = true;
+    public bool Chat { get; set; } = true;
+    public bool Sound { get; set; } = true;
+    public bool InPanel { get; set; }
+    public bool OnRow { get; set; } = true;
+    public bool OnCard { get; set; }
+}
+
+public sealed class Alarm
+{
+    public AlarmClock Clock { get; set; }
+    public int Hour { get; set; }
+    public int Minute { get; set; }
+    public string Label { get; set; } = string.Empty;
+    public bool Repeat { get; set; }
+    public bool On { get; set; } = true;
 }

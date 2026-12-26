@@ -124,6 +124,58 @@ public sealed class Farm
         }
     }
 
+    // How many of each monster were asked for, and how many have died. One with a drop counts that item instead.
+    private readonly Dictionary<string, int> limits = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, int> killed = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, (uint Item, int Had)> drops = new(StringComparer.OrdinalIgnoreCase);
+    private bool allDone;
+
+    // Kills of this monster, or how many of its item you have gained.
+    private int Have(string name) => drops.TryGetValue(name, out var drop)
+        ? Math.Max(SessionStats.Carried(drop.Item) - drop.Had, 0)
+        : killed.GetValueOrDefault(name);
+
+    /// <summary>Each monster's count so far and the number asked for (0 is no limit). Item 0 counts kills.</summary>
+    public IEnumerable<(string Name, int Have, int Limit, uint Item)> PerMonster => points.Select(p => p.Name)
+        .Distinct(StringComparer.OrdinalIgnoreCase)
+        .Select(n => (n, Have(n), limits.GetValueOrDefault(n), drops.GetValueOrDefault(n).Item));
+
+    /// <summary>What one monster is farmed for: so many kills, or so many of one of its drops; 0 is no limit.</summary>
+    public void SetTarget(string name, uint item, int amount)
+    {
+        if (Name == null || (item == drops.GetValueOrDefault(name).Item && amount == limits.GetValueOrDefault(name)))
+            return;
+
+        // A newly picked item counts from what you carry now; changing only the number keeps the count.
+        if (item == 0)
+            drops.Remove(name);
+        else if (item != drops.GetValueOrDefault(name).Item)
+            drops[name] = (item, SessionStats.Carried(item));
+        if (amount > 0)
+            limits[name] = amount;
+        else
+            limits.Remove(name);
+        log.Information("[Farm] {0}: stop at {1} (0 is no limit), counting item {2} (0 is kills).", name, amount, item);
+        Refresh();
+    }
+
+    // Drops the monsters that have had their number from the hunt, and brings back any that are wanted again.
+    private void Refresh()
+    {
+        var left = points.Select(p => p.Name).Where(n => !limits.TryGetValue(n, out var limit) || Have(n) < limit)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        allDone = left.Count == 0;
+        if (allDone || left.SetEquals(names))
+            return;
+
+        log.Information("[Farm] Now hunting: {0}.", string.Join(", ", left));
+        names = left;
+        // Points stay, so their counts can still be shown; the camps are worked out again.
+        camps = new();
+        camp = -1;
+        looking = null;
+    }
+
     /// <summary>Waiting for your health to come back before pulling anything else.</summary>
     public bool Resting => resting;
 
@@ -151,6 +203,10 @@ public sealed class Farm
         fighting = 0;
         fought.Clear();
         Kills = 0;
+        limits.Clear();
+        killed.Clear();
+        drops.Clear();
+        allDone = false;
         Goal = 0;
         GoalItem = 0;
         resting = false;
@@ -292,10 +348,14 @@ public sealed class Farm
             Kills++;
             Session.Kill(dead.Name.TextValue);
             log.Information("[Farm] Kill {0}: {1}.", Kills, dead.Name.TextValue);
+            killed[dead.Name.TextValue] = killed.GetValueOrDefault(dead.Name.TextValue) + 1;
         }
 
         // A reached goal ends Farm once you are out of the fight.
-        var reached = Goal > 0 && Progress >= Goal;
+        // Drops land a moment after the kill, so this is checked every time.
+        if (limits.Count > 0)
+            Refresh();
+        var reached = allDone || (Goal > 0 && Progress >= Goal);
         var full = config.StopWhenBagsFull && SessionStats.BagsFull();
         if (full && !condition[ConditionFlag.InCombat])
         {
@@ -307,7 +367,7 @@ public sealed class Farm
 
         if (reached && !condition[ConditionFlag.InCombat])
         {
-            finished = GoalItem == 0 ? $"Farm finished: {Kills} kills." : $"Farm finished: you have {Progress} of the item.";
+            finished = GoalItem == 0 || allDone ? $"Farm finished: {Kills} kills." : $"Farm finished: you have {Progress} of the item.";
             log.Information("[Farm] Goal of {0} reached (item {1}).", Goal, GoalItem);
             Stop();
             return;
@@ -409,7 +469,7 @@ public sealed class Farm
     private void Patrol(Vector2 here, Func<MapEntity, float> away)
     {
         if (camps.Count == 0)
-            camps = Camps(points, here);
+            camps = Camps(points.Where(p => names.Contains(p.Name)).ToList(), here);
 
         // Camps you pass close to are empty too, so they are skipped. The one being headed for is left alone.
         var now = DateTime.UtcNow;

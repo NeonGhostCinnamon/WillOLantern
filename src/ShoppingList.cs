@@ -11,7 +11,6 @@ namespace MapSidebar;
 // The shopping list and the shortest-route order.
 public sealed partial class MapSidebarWindow
 {
-    private bool showShopping;
     private string shopSearch = string.Empty;
     private Dictionary<uint, string>? obtainable;
     private readonly Dictionary<uint, string> elsewhere = new();
@@ -114,6 +113,7 @@ public sealed partial class MapSidebarWindow
     {
         ImGui.SetNextItemWidth(-1f);
         ImGui.InputTextWithHint("##shopsearch", "Add an item...", ref shopSearch, 60);
+        Theme.ClearBox(ref shopSearch);
         var typed = shopSearch.Trim();
         if (typed.Length >= 3)
         {

@@ -18,24 +18,38 @@ I've created these plugins for my own use, but figured I might as well release t
 
 ## Description
 
-Will-o-Lantern puts a list beside the world map: NPCs, monsters, hunt marks, FATEs, aether currents, gathering and fishing spots. Tick what you want and it's marked on the map, with buttons to go there, farm, gather or fish.
+Will-o-Lantern puts a list beside the world map: NPCs, quests, monsters, hunt marks, FATEs, aether crystals and currents, gathering and fishing spots. Tick what you want and it's marked on the map.
 
 <div align="center">
 <img src="images/readme/map.png" alt="Will-o-Lantern beside the world map, with two NPCs and a monster marked" width="100%">
 </div>
 
+### Your pixel self
+
+A small character on the sky card that dresses for your class, takes your race, hair and colours, and sits, jumps, flies and dozes when you do.
+
+<div align="center">
+<img src="images/readme/pixelself.png" alt="Six pixel characters of different classes and races" width="80%">
+</div>
+
+> [!WARNING]
+> **Automation is off by default.** It is against Final Fantasy XIV's rules and using it can get your account banned. If you turn it on, it's at your own risk, and please don't get in touch about problems with the automated features.
+
 <details>
 <summary><b>More details and settings</b></summary>
 <br>
 
-- **Lists**: search, favourites, saved sets and a **shopping list** that finds which monsters or spots give an item.
+- **Lists**: search, favourites, saved sets, your own tabs and a **shopping list** that finds which monsters or spots give an item.
 - **Map**: markers in your own colours and icons, spawn areas, respawn timers and the route you're travelling.
-- **Travel and work**: move to a target, farm monsters, gather or fish up to an amount, in a shortest-route order. Moving needs **vnavmesh**.
+- **Sky card**: Eorzea time, weather, zone and position, with timers and alarms, in several layouts or your own.
+- **Lantern window**: a small window on the map showing what's ticked and what's going on.
 - **Fishing**: bait, tug and timers on each fish, and where to buy or otherwise get the bait.
-- **Hand-off**: let another plugin do a job instead, such as GatherBuddy Reborn, Henchman or AutoHook.
-- **Alerts**: hunt marks nearby, and timed fish and nodes before they come up.
-- **Looks**: themes, seasonal and holiday decorations, your own holidays, and share codes for them.
-- **Setup check**: shows what's missing when something won't start.
+- **More**: players nearby, friends and Free Company; hunt bills; sightseeing; allied societies.
+- **Walking**: right-click a person or monster to walk there. Needs **vnavmesh**.
+- **With automation on**: farm, gather, fish, do FATEs, teleport, repair and hand jobs to other plugins.
+- **Alerts**: hunt marks and FATEs, and timed fish and nodes before they come up.
+- **Looks**: themes, fonts, seasonal and holiday decorations, your own holidays, and share codes.
+- **Settings search**: type to find any option.
 
 </details>
 
@@ -49,7 +63,7 @@ Will-o-Lantern puts a list beside the world map: NPCs, monsters, hunt marks, FAT
    ```
 
 3. Type `/xlplugins`, search for **Will-o-Lantern** and install it.
-4. Open the world map to see the list. `/lantern` shows or hides it, and `/lantern stop` stops everything.
+4. Open the world map to see the list. `/lantern` shows or hides it, `/lantern stop` stops everything, and `/lantern changes` shows what's new.
 
 ## Credits
 

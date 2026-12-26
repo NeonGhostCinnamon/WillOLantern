@@ -45,15 +45,21 @@ public sealed class Attune
     public bool Paused { get; private set; }
     public string Status => $"{(Paused ? "Paused" : "Attuning")}  {done}/{total}";
 
-    public static unsafe bool Has(uint id)
+    public static unsafe bool Has(MapEntity thing)
     {
+        if (thing.Crystal)
+        {
+            var ui = UIState.Instance();
+            return ui != null && ui->IsAetheryteUnlocked(thing.DataId);
+        }
+
         var player = PlayerState.Instance();
-        return player != null && player->IsAetherCurrentUnlocked(id);
+        return player != null && player->IsAetherCurrentUnlocked(thing.DataId);
     }
 
     /// <summary>The ones that can be walked to and are still missing.</summary>
     public static List<MapEntity> Available(IEnumerable<MapEntity> currents) =>
-        currents.Where(e => !e.Name.StartsWith("Quest", StringComparison.Ordinal) && !Has(e.DataId)).ToList();
+        currents.Where(e => !e.Name.StartsWith("Quest", StringComparison.Ordinal) && !Has(e)).ToList();
 
     public string? TakeFinished()
     {
@@ -77,7 +83,7 @@ public sealed class Attune
         Active = true;
         Paused = false;
         navigation.ClearStuck();
-        log.Information("[Attune] Going to {0} aether currents.", total);
+        log.Information("[Attune] Going to {0} crystals and currents.", total);
     }
 
     public void Stop()
@@ -132,7 +138,7 @@ public sealed class Attune
             return;
         }
 
-        if (current != null && Has(current.DataId))
+        if (current != null && Has(current))
         {
             log.Information("[Attune] Attuned to {0}.", current.Name);
             done++;
@@ -174,14 +180,15 @@ public sealed class Attune
         }
 
         var spot = current.World;
-        var thing = objectTable.FirstOrDefault(o => o.ObjectKind == ObjectKind.EventObj && o.IsTargetable
-            && Vector3.Distance(o.Position, spot) < 4f);
+        var kind = current.Crystal ? ObjectKind.Aetheryte : ObjectKind.EventObj;
+        var thing = objectTable.FirstOrDefault(o => o.ObjectKind == kind && o.IsTargetable
+            && Vector3.Distance(o.Position, spot) < (current.Crystal ? 10f : 4f));
         var target = thing?.Position ?? spot;
         var distance = Vector3.Distance(player.Position, target);
         var actions = ActionManager.Instance();
         var mounted = condition[ConditionFlag.Mounted];
 
-        if (distance > Reach)
+        if (distance > (current.Great ? 7f : Reach))
         {
             if (navigation.Busy)
                 return;

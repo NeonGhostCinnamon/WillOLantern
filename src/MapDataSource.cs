@@ -29,6 +29,7 @@ public static class MapDataSource
             return result;
 
         var npcNames = data.GetExcelSheet<ENpcResident>();
+        var listed = new HashSet<uint>();
         foreach (var level in data.GetExcelSheet<Level>())
         {
             if (level.Type != TypeNpc || level.Territory.RowId != territoryId || level.Map.RowId != map.RowId)
@@ -37,6 +38,7 @@ public static class MapDataSource
             var id = level.Object.RowId;
             var npcName = npcNames.GetRowOrDefault(id)?.Singular.ExtractText();
             var spot = new Vector3(level.X, level.Y, level.Z);
+            listed.Add(id);
             AddNamed(result, EntityCategory.Npc, npcName, id, spot);
 
             // Vendors and card players get their own lists as well.
@@ -45,7 +47,34 @@ public static class MapDataSource
                 AddNamed(result, EntityCategory.Vendor, npcName, id, spot);
             if (role.CardPlayer != 0)
                 AddNamed(result, EntityCategory.CardPlayer, npcName, id, spot);
+            if (role.Repairs)
+                AddNamed(result, EntityCategory.Repair, npcName, id, spot);
         }
+
+        // The Level sheet only has the NPCs that quests point at, so most shopkeepers out in the field are not on it.
+        // The zone's own layout file places them.
+        var extra = 0;
+        foreach (var (id, spot) in Placed(territoryId, data, log))
+        {
+            if (listed.Contains(id))
+                continue;
+
+            var role = NpcRoles.Of(id, data);
+            var npcName = npcNames.GetRowOrDefault(id)?.Singular.ExtractText();
+            if ((!role.IsVendor && !role.Repairs && role.CardPlayer == 0) || string.IsNullOrWhiteSpace(npcName))
+                continue;
+
+            extra++;
+            AddNamed(result, EntityCategory.Npc, npcName, id, spot);
+            if (role.IsVendor)
+                AddNamed(result, EntityCategory.Vendor, npcName, id, spot);
+            if (role.CardPlayer != 0)
+                AddNamed(result, EntityCategory.CardPlayer, npcName, id, spot);
+            if (role.Repairs)
+                AddNamed(result, EntityCategory.Repair, npcName, id, spot);
+        }
+
+        log.Information("[Lists] {0} shopkeepers, menders and card players found in the zone's layout.", extra);
 
         var monsterNames = data.GetExcelSheet<BNpcName>();
         var marks = data.GetExcelSheet<NotoriousMonster>().Where(n => n.BNpcName.RowId != 0)
@@ -76,6 +105,7 @@ public static class MapDataSource
 
         AddGatheringNodes(result, territoryId, data);
         AddAetherCurrents(result, territoryId, data, log);
+        AddCrystals(result, territoryId, data, log);
         AddFates(result, data.GetExcelSheet<TerritoryType>().GetRow(territoryId), data);
 
         // Fishing spots: names and positions from WahTools' survey data (see FishingSpots).
@@ -92,6 +122,51 @@ public static class MapDataSource
     /// The zone's aether currents, attuned or not: the field ones from where the zone's layout places them, and the
     /// quest ones at their quest giver.
     /// </summary>
+    // The zone's aetherytes and aethernet shards, from where its layout puts them.
+    private static void AddCrystals(List<MapEntity> result, uint territoryId, IDataManager data, IPluginLog log)
+    {
+        var count = 0;
+        try
+        {
+            var bg = data.GetExcelSheet<TerritoryType>().GetRowOrDefault(territoryId)?.Bg.ExtractText();
+            if (string.IsNullOrEmpty(bg) || !bg.Contains('/'))
+                return;
+
+            var file = data.GetFile<LgbFile>($"bg/{bg[..bg.LastIndexOf('/')]}/planmap.lgb");
+            if (file == null)
+                return;
+
+            var sheet = data.GetExcelSheet<Aetheryte>();
+            foreach (var placed in file.Layers.SelectMany(l => l.InstanceObjects))
+            {
+                if (placed.AssetType != LayerEntryType.Aetheryte || placed.Object is not LayerCommon.AetheryteInstanceObject crystal)
+                    continue;
+
+                var id = crystal.ParentData.BaseId;
+                if (sheet.GetRowOrDefault(id) is not { } row || row.Territory.RowId != territoryId)
+                    continue;
+
+                var name = (row.IsAetheryte ? row.PlaceName.ValueNullable?.Name.ExtractText() : row.AethernetName.ValueNullable?.Name.ExtractText()) ?? string.Empty;
+                if (name.Length == 0 || result.Any(e => e.Crystal && e.DataId == id))
+                    continue;
+
+                var at = placed.Transform.Translation;
+                result.Add(new MapEntity
+                {
+                    Category = EntityCategory.AetherCurrent, Name = $"{(row.IsAetheryte ? "Aetheryte" : "Aethernet")}: {name}", DataId = id,
+                    World = new Vector3(at.X, at.Y, at.Z), Crystal = true, Great = row.IsAetheryte,
+                });
+                count++;
+            }
+        }
+        catch (System.Exception ex)
+        {
+            log.Warning(ex, "[Aether] Couldn't read the zone's crystals.");
+        }
+
+        log.Information("[Aether] Zone {0} has {1} aetherytes and shards.", territoryId, count);
+    }
+
     private static void AddAetherCurrents(List<MapEntity> result, uint territoryId, IDataManager data, IPluginLog log)
     {
         var currents = data.GetExcelSheet<AetherCurrentCompFlgSet>()
@@ -189,6 +264,40 @@ public static class MapDataSource
             AddNamed(result, category, place, baseId,
                 new Vector3(position.X, 0, position.Y), level: node.GatheringLevel, radius: position.Radius);
         }
+    }
+
+    // Every event NPC the zone's layout file puts down.
+    private static IEnumerable<(uint Id, Vector3 At)> Placed(uint territoryId, IDataManager data, IPluginLog log)
+    {
+        var found = new List<(uint, Vector3)>();
+        try
+        {
+            var bg = data.GetExcelSheet<TerritoryType>().GetRowOrDefault(territoryId)?.Bg.ExtractText();
+            if (string.IsNullOrEmpty(bg) || bg.LastIndexOf('/') is var cut && cut < 0)
+                return found;
+
+            var file = data.GetFile<LgbFile>($"bg/{bg[..bg.LastIndexOf('/')]}/planevent.lgb");
+            if (file == null)
+                return found;
+
+            foreach (var layer in file.Layers)
+            {
+                foreach (var placed in layer.InstanceObjects)
+                {
+                    if (placed.AssetType != LayerEntryType.EventNPC || placed.Object is not LayerCommon.ENPCInstanceObject npc)
+                        continue;
+
+                    var at = placed.Transform.Translation;
+                    found.Add((npc.ParentData.ParentData.BaseId, new Vector3(at.X, at.Y, at.Z)));
+                }
+            }
+        }
+        catch (System.Exception ex)
+        {
+            log.Warning(ex, "[Lists] Couldn't read the zone's layout for its NPCs.");
+        }
+
+        return found;
     }
 
     private static void AddNamed(List<MapEntity> list, EntityCategory category, string? name, uint id, Vector3 world, bool unusual = false, int level = 0, string rank = "", float radius = 0)

@@ -10,6 +10,7 @@ public sealed class Plugin : IDalamudPlugin
 
     // For the shared theme's icon font.
     internal static IDalamudPluginInterface PluginInterface { get; private set; } = null!;
+    internal static ICommandManager Commands { get; private set; } = null!;
     internal static ITextureProvider Textures { get; private set; } = null!;
     private readonly HuntAlert huntAlert;
     private readonly TimedAlert timedAlert;
@@ -20,6 +21,9 @@ public sealed class Plugin : IDalamudPlugin
     private readonly IPluginLog log;
     private readonly MapSidebarWindow sidebar;
     private readonly SettingsWindow settings;
+    private readonly WelcomeWindow welcome;
+    private readonly IClientState clientState;
+    private readonly Extras extras;
     private readonly Farm farm;
     private readonly Gather gather;
     private readonly Fish fish;
@@ -47,12 +51,18 @@ public sealed class Plugin : IDalamudPlugin
         this.pluginInterface = pluginInterface;
         PluginInterface = pluginInterface;
         this.commandManager = commandManager;
+        Commands = commandManager;
         this.log = log;
 
-        var config = pluginInterface.GetPluginConfig() as Configuration ?? new Configuration();
+        var saved = pluginInterface.GetPluginConfig() as Configuration;
+        var config = saved ?? new Configuration();
+        this.clientState = clientState;
+        looks = config;
         navigation = new Navigation(pluginInterface, objectTable, condition, clientState, dataManager, config, log);
         Theme.Apply(config);
-        Seasons.Decorated = config.SeasonDecorations;
+        config.HolidayDecorations ??= config.SeasonDecorations;
+        Seasons.SeasonsOn = config.SeasonDecorations;
+        Seasons.HolidaysOn = config.HolidayDecorations.Value;
         Seasons.Speed = config.SeasonSpeed;
         Seasons.Rotate = config.SeasonRotate;
         Seasons.Opacity = config.SeasonOpacity;
@@ -68,7 +78,7 @@ public sealed class Plugin : IDalamudPlugin
         settings = new SettingsWindow(pluginInterface, config, log);
         combat = new CombatBridge(pluginInterface, commandManager, log);
         farm = new Farm(navigation, objectTable, clientState, condition, targetManager, combat, config, log);
-        huntAlert = new HuntAlert(objectTable, dataManager, chat, toasts, config, log);
+        huntAlert = new HuntAlert(objectTable, dataManager, chat, toasts, config, log, fateTable, clientState);
         timedAlert = new TimedAlert(dataManager, chat, toasts, config, log);
         settings.Timed = timedAlert;
         settings.Jobs = () => CombatJobs.WithGearsets(dataManager);
@@ -78,15 +88,31 @@ public sealed class Plugin : IDalamudPlugin
         fish = new Fish(navigation, objectTable, clientState, condition, log);
         seen = new SeenMonsters(pluginInterface.GetPluginConfigDirectory(), objectTable, clientState, dataManager, config, log);
         sidebar = new MapSidebarWindow(objectTable, fateTable, gameGui, clientState, dataManager, navigation, farm, gather, fish, settings, commandManager, condition, config, seen, () => pluginInterface.SavePluginConfig(config), log);
+        sidebar.Fates = new FateRunner(navigation, objectTable, fateTable, clientState, condition, targetManager, gameGui, combat,
+            config, pluginInterface, log);
         sidebar.Timed = timedAlert;
+        extras = new Extras(pluginInterface, config, chat, objectTable, condition, dataManager, log);
+        extras.Check = () => SetupCheck.Run(config, navigation, farm, gather);
+        extras.StopRuns = sidebar.StopAll;
+        sidebar.Extras = extras;
+        sidebar.Patrol = new Patrol(navigation, objectTable, dataManager, clientState, log);
+        settings.Extras = extras;
+        settings.Alarms = () => sidebar.DrawAlarms();
+        settings.SkyCardOptions = () => sidebar.DrawSkyCardOptions();
+        settings.PanelShows = () => sidebar.DrawPanelShows();
+        settings.FoodName = id => dataManager.GetExcelSheet<Lumina.Excel.Sheets.Item>().GetRowOrDefault(id)?.Name.ExtractText() ?? "No such item";
         settings.Setup = () => SetupCheck.Run(config, navigation, farm, gather);
+        welcome = new WelcomeWindow(config, settings, () => pluginInterface.SavePluginConfig(config), saved == null);
+        settings.WhatsNew = () => welcome.Show(false);
+        sidebar.Welcome = welcome;
+        sidebar.Toast = message => toasts.ShowQuest(message);
         if (config.CheckForUpdates)
             _ = updates.Check();
         sidebar.Chat = message => chat.Say(message);
 
         commandManager.AddHandler(CommandName, new CommandInfo(OnCommand)
         {
-            HelpMessage = "Show or hide the map list. \"/lantern stop\" stops everything; \"/lantern debug\" logs the map layout.",
+            HelpMessage = "Show or hide the map list. Also: stop, pause, resume, fate.",
         });
         pluginInterface.UiBuilder.Draw += Draw;
         pluginInterface.UiBuilder.OpenMainUi += ToggleSidebar;
@@ -105,6 +131,21 @@ public sealed class Plugin : IDalamudPlugin
                 log.Information("[Command] Stop everything.");
                 sidebar.StopAll();
                 break;
+            case "pause":
+                sidebar.PauseRuns(true);
+                break;
+            case "resume":
+                sidebar.PauseRuns(false);
+                break;
+            case "fate":
+                sidebar.DoNearestFate();
+                break;
+            case "welcome":
+                welcome.Show(true);
+                break;
+            case "changes":
+                welcome.Show(false);
+                break;
             case "debug":
                 sidebar.DebugEnabled = !sidebar.DebugEnabled;
                 log.Information("Map layout debug logging {0}.", sidebar.DebugEnabled ? "enabled" : "disabled");
@@ -115,19 +156,49 @@ public sealed class Plugin : IDalamudPlugin
         }
     }
 
+    private readonly Configuration looks;
+
+    // The first frame after loading is the slow one, so where its time goes is written to the log once.
+    private bool firstFrameTimed;
+
     private void Draw()
     {
+        var watch = firstFrameTimed ? null : System.Diagnostics.Stopwatch.StartNew();
+        var parts = string.Empty;
+        void Took(string what)
+        {
+            if (watch == null)
+                return;
+            parts += $" {what} {watch.ElapsedMilliseconds} ms;";
+            watch.Restart();
+        }
+
         seen.Tick();
         huntAlert.Tick();
         timedAlert.Tick();
         updates.Tick();
         navigation.Tick();
+        Took("watchers");
+        // What Lantern draws is in the font you picked; menus switch back, and settings are drawn after.
+        var font = Fonts.Push(looks.Font);
         sidebar.Tick();
         farm.Tick();
         gather.Tick();
         fish.Tick();
+        Took("ticks");
+        sidebar.Timing = watch == null ? null : Took;
         sidebar.Draw();
+        sidebar.Timing = null;
+        sidebar.DrawFreePet();
+        Took("rest");
+        font?.Dispose();
         settings.Draw();
+        if (clientState.IsLoggedIn)
+            welcome.Draw();
+        Took("settings and welcome");
+        if (watch != null)
+            log.Information("[Perf] First frame:{0}", parts);
+        firstFrameTimed = true;
     }
 
     private void OpenSettings() => settings.Open = true;
@@ -142,11 +213,13 @@ public sealed class Plugin : IDalamudPlugin
     {
         // First, so nothing is drawn or ticked while it is being taken apart.
         pluginInterface.UiBuilder.Draw -= Draw;
+        Fonts.Clear();
         farm.Stop();
         gather.Stop();
         fish.Stop();
         settings.Dispose();
         sidebar.Dispose();
+        extras.Dispose();
         combat.Dispose();
         seen.Save();
         // "Move to" and attuning would otherwise walk on with nothing watching them.

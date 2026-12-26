@@ -20,5 +20,10 @@ Code that learned from other projects:
 - Minimap dots (MapOverlay.cs): the minimap sizing values follow MiniMappingway by jaycewhite (https://github.com/jaycewhite/MiniMappingway), MIT (licenses/MIT-MiniMappingway.txt).
 - Combat plugin control (CombatBridge.cs): WahTools' approach and Wrath Combo settings were used as a reference (AGPL-3.0, LICENSE.md).
 
+Facts gathered from community wikis:
+
+- S rank spawn conditions and return times (SpecialMarks.cs, MarkFates.cs): the Console Games Wiki.
+- The weather each sightseeing vista asks for (MapSidebarTools.cs): the community wiki's sightseeing log list.
+
 Final Fantasy XIV and its game data are (c) Square Enix Co., Ltd. This plugin is not affiliated with
 or endorsed by Square Enix.

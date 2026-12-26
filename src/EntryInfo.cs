@@ -33,6 +33,7 @@ public static class EntryInfo
             case EntityCategory.Npc:
             case EntityCategory.Vendor:
             case EntityCategory.CardPlayer:
+            case EntityCategory.Repair:
                 Npc(ids, data, Add);
                 break;
 

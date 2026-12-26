@@ -139,6 +139,7 @@ public sealed partial class MapSidebarWindow
         this.gather = gather;
         this.fish = fish;
         attune = new Attune(navigation, objectTable, clientState, condition, log);
+        repairing = new RepairJob(navigation, objectTable, condition, gameGui, log);
         this.commands = commands;
         this.condition = condition;
         switcher = new PluginSwitch(config, saveConfig, commands, log);
@@ -154,6 +155,9 @@ public sealed partial class MapSidebarWindow
         debugLogger = new MapDebugLogger(log);
         overlay = new MapOverlay(gameGui, objectTable, clientState, dataManager, debugLogger);
     }
+
+    // Set for the first frame only, to note where its time goes.
+    public System.Action<string>? Timing;
 
     public void Draw()
     {
@@ -171,14 +175,21 @@ public sealed partial class MapSidebarWindow
             return;
 
         RefreshMapData();
+        Timing?.Invoke("map data");
         RefreshEntitiesIfDue();
+        Timing?.Invoke("entries");
         CaptureDebug();
 
         SyncSlots();
         overlay.Draw(SelectedPoints(), DeadPoints(), config.ShowZones, config.ShowRespawnRing,
             config.ShowRoute ? navigation.Route() : System.Array.Empty<Vector3>());
+        Timing?.Invoke("markers");
+        var (menuMin, menuMax) = overlay.ViewRect() ?? (mapPos, mapPos + mapSize);
+        MenuDock.Map(menuMin, menuMax);
         DrawSidebar(mapPos, mapSize);
+        Timing?.Invoke("list");
         DrawStatusPanel(mapPos, mapSize);
+        Timing?.Invoke("Lantern panel");
         DrawInfoWindow();
         DrawFishWindow();
         // Save colours once the mouse is let go, not on every step of a drag.
@@ -188,7 +199,7 @@ public sealed partial class MapSidebarWindow
             saveConfig();
         }
 
-        if (!Icons.PickingFor && Icons.DrawPicker(config, DrawStyle))
+        if ((!Icons.PickingFor || Icons.FromList) && Icons.DrawPicker(config, DrawStyle))
             saveConfig();
     }
 
@@ -288,13 +299,30 @@ public sealed partial class MapSidebarWindow
                 Active = true,
                 Level = fateLevels.GetValueOrDefault(e.Name),
             }));
+
+            // Boss FATEs are listed whether or not they're up, at every place they can appear.
+            foreach (var special in SpecialFates.In(clientState.TerritoryType, dataManager, log))
+            {
+                if (running.Contains(special.Name))
+                    continue;
+
+                entities.RemoveAll(e => e.Category == EntityCategory.Fate && string.Equals(e.Name, special.Name, StringComparison.OrdinalIgnoreCase));
+                entities.AddRange(special.Spots.Select(spot => new MapEntity
+                {
+                    Category = EntityCategory.Fate,
+                    Name = special.Name,
+                    DataId = spot.Id,
+                    World = spot.At,
+                    Level = special.Level,
+                }));
+            }
             groupedEntities.Clear();
             suggestedFor = null;
             foreach (var entity in entities)
             {
                 if (entity.Unusual && !config.ShowAllMonsters)
                     continue;
-                if (entity.Category == EntityCategory.Fate && config.ActiveFatesOnly && !entity.Active)
+                if (entity.Category == EntityCategory.Fate && config.ActiveFatesOnly && !entity.Active && SpecialFates.Named(entity.Name) == null)
                     continue;
 
                 if (!groupedEntities.TryGetValue(entity.GroupKey, out var list))
@@ -316,11 +344,48 @@ public sealed partial class MapSidebarWindow
         }
     }
 
+    private const float NarrowestList = 200f;
+    private const float WidestList = 600f;
+
+    // A strip down the outer edge of the docked window. (Undocked, the window resizes by itself.)
+    private void DrawWidthGrip(bool leftEdge)
+    {
+        var after = ImGui.GetCursorScreenPos();
+        var at = ImGui.GetWindowPos();
+        var size = ImGui.GetWindowSize();
+        var grip = 7f * Dalamud.Interface.Utility.ImGuiHelpers.GlobalScale;
+        var from = new Vector2(leftEdge ? at.X : at.X + size.X - grip, at.Y);
+
+        ImGui.PushClipRect(at, at + size, false);
+        ImGui.SetCursorScreenPos(from);
+        ImGui.InvisibleButton("##widthgrip", new Vector2(grip, size.Y));
+        var held = ImGui.IsItemActive();
+        if (held || ImGui.IsItemHovered())
+        {
+            ImGui.SetMouseCursor(ImGuiMouseCursor.ResizeEw);
+            ImGui.GetWindowDrawList().AddRectFilled(from, from + new Vector2(grip / 2f, size.Y),
+                ImGui.GetColorU32(Theme.AccentText with { W = held ? 0.9f : 0.5f }));
+        }
+
+        if (held)
+            config.ListWidth = Math.Clamp(config.ListWidth + (ImGui.GetIO().MouseDelta.X * (leftEdge ? -1f : 1f)), NarrowestList, WidestList);
+        if (ImGui.IsItemDeactivated())
+        {
+            saveConfig();
+            log.Information("[Lists] Window width set to {0}.", (int)config.ListWidth);
+        }
+
+        ImGui.PopClipRect();
+        ImGui.SetCursorScreenPos(after);
+    }
+
     private void DrawSidebar(Vector2 mapPos, Vector2 mapSize)
     {
         using var theme = Theme.Scope();
         // Its own header instead of a title bar, like the other Will-o windows. Minimizing keeps the marks on the map.
-        var flags = ImGuiWindowFlags.NoTitleBar | ImGuiWindowFlags.NoCollapse;
+        // Only the lists inside scroll, never the window itself (the width grip would otherwise give it a scrollbar).
+        var flags = ImGuiWindowFlags.NoTitleBar | ImGuiWindowFlags.NoCollapse | ImGuiWindowFlags.NoScrollbar
+            | ImGuiWindowFlags.NoScrollWithMouse;
         var id = "Will-o-Lantern##MapSidebar";
         if (config.Dock == SidebarDock.Undocked)
         {
@@ -331,9 +396,12 @@ public sealed partial class MapSidebarWindow
         }
         else
         {
-            var x = config.Dock == SidebarDock.Left ? mapPos.X - SidebarWidth - 8f : mapPos.X + mapSize.X + 8f;
+            var broad = Math.Clamp(config.ListWidth, NarrowestList, WidestList);
+            var wide = config.ListMinimized ? MinimizedWidth : broad;
+            var x = config.Dock == SidebarDock.Left ? mapPos.X - wide - 8f : mapPos.X + mapSize.X + 8f;
             ImGui.SetNextWindowPos(new Vector2(x, mapPos.Y), ImGuiCond.Always);
-            ImGui.SetNextWindowSize(new Vector2(SidebarWidth, Math.Max(mapSize.Y, 200f)), ImGuiCond.Always);
+            // Height follows the map; width is yours, dragged by the grip on the side away from the map.
+            ImGui.SetNextWindowSize(new Vector2(broad, Math.Max(mapSize.Y, 200f)), ImGuiCond.Always);
             flags |= ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoResize;
         }
 
@@ -354,10 +422,10 @@ public sealed partial class MapSidebarWindow
             ImGui.SetNextWindowSize(new Vector2(SidebarWidth, Math.Max(mapSize.Y, 200f)), ImGuiCond.Always);
         }
 
-        // Minimized, the window is just as tall as its header. The undocked size comes back afterwards.
+        // Minimized, the window is a narrow bar standing beside the map. The undocked size comes back afterwards.
         if (config.ListMinimized)
         {
-            ImGui.SetNextWindowSize(new Vector2(restoreSize?.X ?? SidebarWidth, 0f), ImGuiCond.Always);
+            ImGui.SetNextWindowSize(new Vector2(MinimizedWidth, 0f), ImGuiCond.Always);
             flags |= ImGuiWindowFlags.NoResize | ImGuiWindowFlags.NoScrollbar;
         }
         else if (restoreOnce && restoreSize is { } size && config.Dock == SidebarDock.Undocked)
@@ -375,36 +443,125 @@ public sealed partial class MapSidebarWindow
             return;
         }
 
+        if (!config.ListMinimized && config.Dock != SidebarDock.Undocked)
+            DrawWidthGrip(config.Dock == SidebarDock.Left);
+
         Seasons.Decorate();
-        DrawTitle();
+        if (config.ListMinimized)
+            DrawUprightTitle();
+        else
+            DrawTitle();
         if (config.ListMinimized)
         {
             ImGui.End();
             return;
         }
 
-        // Search and the cogwheel stay put; the lists below scroll in their own area.
-        var cog = ImGui.GetFrameHeight();
-        ImGui.SetNextItemWidth(ImGui.GetContentRegionAvail().X - cog - ImGui.GetStyle().ItemSpacing.X);
+        Timing?.Invoke("title");
+        DrawWhereAndWhen();
+        Timing?.Invoke("card");
+
+        // The quickbar and search stay put; the lists below scroll in their own area.
+        var newer = settings.Updates?.Newer;
+        DrawQuickBar(ImGui.GetFrameHeight());
+        ImGui.SetNextItemWidth(ImGui.GetContentRegionAvail().X);
         ImGui.InputTextWithHint("##search", "Search...", ref searchText, 128);
         // Enter fills in the first suggestion.
         if (ImGui.IsItemDeactivated() && ImGui.IsKeyPressed(ImGuiKey.Enter) && Suggestions().Count > 0)
-            searchText = Suggestions()[0].Term;
-        ImGui.SameLine();
-        DrawCog(cog);
+            Pick(Suggestions()[0].Term);
+        Theme.ClearBox(ref searchText);
         DrawAdvice();
 
-        if (ImGui.BeginChild("##listbody"))
+        // Room is kept at the bottom for the update notice when there is one.
+        if (ImGui.BeginChild("##listbody", new Vector2(0f, newer == null ? 0f : -ImGui.GetFrameHeightWithSpacing())))
             DrawListBody();
         ImGui.EndChild();
+        if (newer != null)
+        {
+            if (Theme.LinkButton("##getupdate", FontAwesomeIcon.ArrowCircleUp, $"Update available (v{newer})", width: ImGui.GetContentRegionAvail().X))
+                OpenUpdater();
+            if (ImGui.IsItemHovered())
+                ImGui.SetTooltip(HasPatchwisp ? "Open Will-o-Patchwisp" : "Open the plugin installer");
+            DrawPatchwispOffer();
+        }
 
         ImGui.End();
+    }
+
+    public WelcomeWindow? Welcome { get; set; }
+
+    // Updates are Patchwisp's job when it's there.
+    private static bool HasPatchwisp =>
+        Plugin.PluginInterface.InstalledPlugins.Any(p => p.InternalName == "WillOPatchwisp" && p.IsLoaded);
+
+    private static bool PatchwispInstalled =>
+        Plugin.PluginInterface.InstalledPlugins.Any(p => p.InternalName == "WillOPatchwisp");
+
+    private const string WillOPluginsList = "https://raw.githubusercontent.com/NeonGhostCinnamon/WillOPlugins/HEAD/repo.json";
+
+    private void OpenUpdater()
+    {
+        if (HasPatchwisp && Plugin.Commands.ProcessCommand("/patchwisp"))
+            return;
+
+        // Offered once, to someone who doesn't have it at all.
+        if (!PatchwispInstalled && !config.SkipPatchwisp)
+            ImGui.OpenPopup("##wantpatchwisp");
+        else
+            OpenOwnUpdate();
+    }
+
+    private static void OpenOwnUpdate() =>
+        Plugin.PluginInterface.OpenPluginInstallerTo(Dalamud.Interface.PluginInstallerOpenKind.InstalledPlugins, "Will-o-Lantern");
+
+    private void DrawPatchwispOffer()
+    {
+        if (!ImGui.BeginPopup("##wantpatchwisp"))
+            return;
+
+        ImGui.TextColored(Theme.AccentText, "Get Will-o-Patchwisp?");
+        ImGui.TextUnformatted("It shows what changed in your plugins,\nand updates them.");
+        ImGui.TextColored(Theme.Muted, "Not listed? Add the Will-o-Plugins repository first.");
+        if (Theme.Button("Yes, show me"))
+        {
+            Plugin.PluginInterface.OpenPluginInstallerTo(Dalamud.Interface.PluginInstallerOpenKind.AllPlugins, "Will-o-Patchwisp");
+            ImGui.CloseCurrentPopup();
+        }
+
+        ImGui.SameLine();
+        if (Theme.Button("No thanks"))
+        {
+            config.SkipPatchwisp = true;
+            saveConfig();
+            OpenOwnUpdate();
+            ImGui.CloseCurrentPopup();
+        }
+
+        if (Theme.Button("Copy repository link"))
+            ImGui.SetClipboardText(WillOPluginsList);
+        ImGui.EndPopup();
+    }
+
+    // Two rings, half a turn apart, growing off the last button and fading as they go.
+    private static void Ripple()
+    {
+        var scale = Dalamud.Interface.Utility.ImGuiHelpers.GlobalScale;
+        var min = ImGui.GetItemRectMin();
+        var max = ImGui.GetItemRectMax();
+        var draw = ImGui.GetWindowDrawList();
+        for (var ring = 0; ring < 2; ring++)
+        {
+            var gone = (float)((ImGui.GetTime() / 2.0 + (ring * 0.5)) % 1.0);
+            var grow = new Vector2((max.X - min.X) * 0.35f * gone);
+            draw.AddRect(min - grow, max + grow, ImGui.GetColorU32(new Vector4(1f, 0.84f, 0.3f, 0.9f * (1f - gone))),
+                (3f + (3f * gone)) * scale, ImDrawFlags.None, 2f * scale);
+        }
     }
 
     // Opens and closes the settings; pink while they're open.
     private void DrawCog(float size)
     {
-        if (Theme.IconCircle("##settingscog", FontAwesomeIcon.Cog, settings.Open ? Theme.AccentText : Theme.Text, size))
+        if (Theme.IconCircle("##settingscog", FontAwesomeIcon.Cog, settings.Open ? Theme.AccentText : Theme.Text, size) && quickDrag == null)
             settings.Open = !settings.Open;
         if (ImGui.IsItemHovered())
             ImGui.SetTooltip("Settings");
@@ -412,6 +569,12 @@ public sealed partial class MapSidebarWindow
 
     private void DrawListBody()
     {
+        if (picked != null && searchText != picked)
+        {
+            picked = null;
+            outlined.Clear();
+        }
+
         DrawSuggestions();
 
         if (!config.HasRightClicked)
@@ -427,32 +590,8 @@ public sealed partial class MapSidebarWindow
 
         ImGui.Separator();
 
-        // The three share the row's width, so they fit however narrow the list is.
-        string[] views = { "All", "Favourites", "Saved sets" };
-        var spare = ImGui.GetContentRegionAvail().X - views.Sum(v => ImGui.CalcTextSize(v).X) - (ImGui.GetStyle().ItemSpacing.X * 2);
-        var padding = Math.Max(4f, spare / views.Length);
-        Vector2 SizeOf(int view) => new(ImGui.CalcTextSize(views[view]).X + padding, 0);
-
-        if (Theme.Button(views[0], SizeOf(0), !showFavourites && !showSets))
-            showFavourites = showSets = showShopping = false;
-        ImGui.SameLine();
-        if (Theme.Button(views[1], SizeOf(1), showFavourites))
-            (showFavourites, showSets, showShopping) = (true, false, false);
-        ImGui.SameLine();
-        if (Theme.Button(views[2], SizeOf(2), showSets))
-            (showFavourites, showSets, showShopping) = (false, true, false);
-
-        if (Theme.Button("Shopping list", new Vector2(-1f, 0f), showShopping))
-            showShopping = !showShopping;
-
-        if (showShopping)
-            DrawShopping();
-        else if (showSets)
-            DrawSavedSets();
-        else if (showFavourites)
-            DrawFavourites();
-        else
-            DrawSections();
+        DrawSections();
+        DrawExtraSections();
     }
 
     /// <summary>
@@ -463,9 +602,6 @@ public sealed partial class MapSidebarWindow
     {
         var ticked = InOrder().Where(groupedEntities.ContainsKey).Select(k => groupedEntities[k]).ToList();
         if (!config.ShowStatusPanel)
-            return;
-
-        if (ticked.Count == 0 && navStatus.Length == 0 && farm.Name == null && !gather.Active && !fish.Active && !attune.Active && movingGroup == null && !farm.Session.Any)
             return;
 
         using var theme = Theme.Scope();
@@ -484,10 +620,10 @@ public sealed partial class MapSidebarWindow
             | ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.NoFocusOnAppearing;
         // Bare: a faint see-through card with no title or border.
         ImGui.PushStyleColor(ImGuiCol.WindowBg, PanelBack);
-        ImGui.PushStyleVar(ImGuiStyleVar.WindowRounding, 6f * scale);
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowRounding, 4f * scale);
         ImGui.PushStyleColor(ImGuiCol.Border, config.PanelEdge ?? Black);
         ImGui.PushStyleVar(ImGuiStyleVar.WindowBorderSize, config.PanelEdgeWidth * scale);
-        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(8f, 6f) * scale);
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(12f, 10f) * scale);
         ImGui.PushStyleVar(ImGuiStyleVar.WindowMinSize, new Vector2(1f, 1f));
         var open = ImGui.Begin("Will-o-Lantern status##MapStatus", flags);
         ImGui.PopStyleVar(4);
@@ -495,17 +631,35 @@ public sealed partial class MapSidebarWindow
 
         if (open)
         {
-            Seasons.Decorate();
+            MenuDock.Lantern(ImGui.GetWindowPos(), ImGui.GetWindowSize());
             Theme.Backing = PanelBack with { W = 1f };
             ImGui.PushStyleColor(ImGuiCol.Text, PanelText);
             DrawMovement();
-            DrawTicked(ticked);
-            if (ticked.Count > 0)
-                DrawSelectedActions();
+            // While a job runs the window shows only the job.
+            if (farm.Name != null || gather.Active || fish.Active || Fates.Active || attune.Active || Patrol.Active || Handing)
+                DrawRunning(ticked);
+            else
+            {
+                runEdits.Clear();
+                var bills = TickedBills();
+                if (ticked.Count == 0 && bills.Count == 0 && navStatus.Length == 0 && summary == null && movingGroup == null && !attune.Active && !repairing.Active && !Handing)
+                    PanelLine("Waiting to light the way", PanelText, "status", "Status line");
+                if (config.PanelShowBills && !Manual && bills.Count > 0)
+                    DrawPanelBills(bills);
+                if (config.PanelShowTimers)
+                    DrawPanelTimers();
+                if (config.PanelShowSummary)
+                    DrawSummary();
+                if (config.PanelShowTicked)
+                    DrawTicked(ticked);
+                if (config.PanelShowButtons && ticked.Count > 0)
+                    DrawPanelActions();
+            }
+
+            DrawPanelControls();
+
             if (config.StatusExpanded)
             {
-                if (farm.Name != null)
-                    DrawFarmGoal();
                 DrawSession();
             }
 
@@ -518,9 +672,10 @@ public sealed partial class MapSidebarWindow
     }
 
     private Vector4 PanelBack => config.StatusBack
-        ?? (Theme.UseDalamud ? Theme.Background with { W = 0.55f } : new Vector4(0.36f, 0.36f, 0.43f, 0.68f));
+        // The list's colour, solid: see-through, the pale map would lighten it.
+        ?? Theme.Background with { W = 1f };
 
-    private Vector4 PanelText => config.StatusText ?? Theme.Text;
+    private Vector4 PanelText => config.StatusText ?? Vector4.One;
 
     private Vector4 PanelMuted => PanelText with { W = PanelText.W * 0.72f };
 
@@ -530,60 +685,33 @@ public sealed partial class MapSidebarWindow
 
     private static readonly Vector4 Black = new(0f, 0f, 0f, 1f);
 
-    // "Border" at the end of a colour's row, opening its colour and thickness.
-    private static bool BorderButton(string label, ref Vector4 color, ref float width)
+    // An outline: a tick for on, and when it is, its colour beside it and its thickness under.
+    private static bool EdgeRows(string what, string id, ref Vector4 color, ref float width)
     {
-        var scale = Dalamud.Interface.Utility.ImGuiHelpers.GlobalScale;
-        ImGui.SameLine(135f * scale);
-        if (Theme.SmallButton($"{(width > 0f ? "Border on" : "Border")}##edge{label}"))
-            ImGui.OpenPopup($"##edgemenu{label}");
-        if (!ImGui.BeginPopup($"##edgemenu{label}"))
-            return false;
-
         var changed = false;
         var on = width > 0f;
-        if (ImGui.Checkbox($"On##{label}", ref on))
+        if (ImGui.Checkbox($"{what}##{id}on", ref on))
         {
             width = on ? 1f : 0f;
             changed = true;
         }
 
-        // Picking a colour switches the border on, or there would be nothing to see it on.
-        if (ImGui.ColorEdit4($"Colour##{label}", ref color, ImGuiColorEditFlags.NoInputs | ImGuiColorEditFlags.AlphaBar))
-        {
-            if (width <= 0f)
-                width = 1f;
-            changed = true;
-        }
+        if (width <= 0f)
+            return changed;
 
-        if (width > 0f)
-        {
-            ImGui.SetNextItemWidth(120f * scale);
-            changed |= ImGui.SliderFloat($"Thickness##{label}", ref width, 0.5f, 3f, "%.1f");
-        }
-
-        ImGui.EndPopup();
+        ImGui.SameLine();
+        changed |= ImGui.ColorEdit4($"##{id}colour", ref color, ImGuiColorEditFlags.NoInputs | ImGuiColorEditFlags.AlphaBar);
+        if (Sliders.Reset($"{id}colour"))
+            (color, changed) = (Black, true);
+        changed |= Sliders.Float($"Thickness##{id}", ref width, 0.5f, 3f, "%.1f", 180f * Dalamud.Interface.Utility.ImGuiHelpers.GlobalScale, out _, 1f);
         return changed;
     }
 
-    // Fonts made at the sizes asked for, so letters stay sharp instead of being stretched.
-    private readonly Dictionary<int, Dalamud.Interface.ManagedFontAtlas.IFontHandle> panelFonts = new();
-
     private Dalamud.Interface.ManagedFontAtlas.IFontHandle? PanelFont(int percent)
     {
-        if (percent == 100)
-            return null;
-
-        if (panelFonts.TryGetValue(percent, out var made))
-            return made;
-
         // Not built for every step of a drag.
-        if (ImGui.IsMouseDown(ImGuiMouseButton.Left))
-            return null;
-
-        var builder = Plugin.PluginInterface.UiBuilder;
-        var pixels = builder.DefaultFontSpec.SizePx * percent / 100f;
-        return panelFonts[percent] = builder.FontAtlas.NewDelegateFontHandle(e => e.OnPreBuild(tk => tk.AddDalamudDefaultFont(pixels)));
+        var face = config.StatusFont != 0 ? config.StatusFont : config.Font;
+        return (percent == 100 && config.StatusFont == 0) || ImGui.IsMouseDown(ImGuiMouseButton.Left) ? null : Fonts.Get(face, percent);
     }
 
     public void Dispose()
@@ -591,9 +719,10 @@ public sealed partial class MapSidebarWindow
         // A job asked of WahTools couldn't be shown or stopped from here after a reload, so it ends now.
         if (handedStop == Handoff.WahCatch)
             Handoff.Stop(handedStop, commands, log);
-        foreach (var font in panelFonts.Values)
-            font.Dispose();
-        panelFonts.Clear();
+        // Gives TextAdvance back and stops the fighting.
+        stoppedHere = true;
+        Fates.Stop();
+        Patrol.Stop();
     }
 
     // The text right-clicked this frame, and the one whose options are open.
@@ -651,15 +780,12 @@ public sealed partial class MapSidebarWindow
 
     private bool cogClicked;
 
-    // The options for the one line of text that was right-clicked.
-    private void DrawTextMenu()
+    // The options for the one line of text that was right-clicked, at the top of the window's menu.
+    private void DrawTextOptions()
     {
-        if (!ImGui.BeginPopup("##textmenu"))
-            return;
-
         if (!config.PanelStyles.TryGetValue(editing.Key, out var style))
             style = new PanelTextStyle();
-        ImGui.TextColored(Theme.Pink, editing.Label);
+        ImGui.TextColored(Theme.AccentText, editing.Label);
 
         var changed = false;
         var color = style.Color ?? editing.Color;
@@ -669,28 +795,25 @@ public sealed partial class MapSidebarWindow
             changed = true;
         }
 
-        var size = style.Size;
-        ImGui.SetNextItemWidth(150f * Dalamud.Interface.Utility.ImGuiHelpers.GlobalScale);
-        if (ImGui.SliderInt("Size##line", ref size, 70, 200, "%d%%"))
-        {
-            style.Size = Math.Clamp(size, 70, 200);
-            changed = true;
-        }
+        if (Sliders.Reset("line"))
+            (style.Color, changed) = (null, true);
 
-        // The same size as a plain number, for typing an exact one.
         var whole = Plugin.PluginInterface.UiBuilder.DefaultFontSpec.SizePx * config.StatusTextSize / 100f;
         var points = (int)Math.Round(whole * style.Size / 100f);
         ImGui.SetNextItemWidth(150f * Dalamud.Interface.Utility.ImGuiHelpers.GlobalScale);
         // Anything out of range is a number still being typed.
-        if (ImGui.InputInt("Font size##line", ref points, 1) && points >= whole * 0.7f - 0.5f && points <= whole * 2f + 0.5f)
+        if (ImGui.InputInt("Size (px)##line", ref points, 1) && points >= whole * 0.7f - 0.5f && points <= whole * 2f + 0.5f)
         {
             style.Size = Math.Clamp((int)Math.Round(points * 100f / whole), 70, 200);
             changed = true;
         }
 
+        if (Sliders.Reset("linesize"))
+            (style.Size, changed) = (100, true);
+
         var shared = Math.Max(config.TextEdgeWidth, config.TimerEdgeWidth);
         var on = style.EdgeOn ?? (style.EdgeWidth > 0f || shared > 0f);
-        if (ImGui.Checkbox("Border##lineon", ref on))
+        if (ImGui.Checkbox("Stroke##lineon", ref on))
         {
             style.EdgeOn = on;
             if (on && style.EdgeWidth <= 0f)
@@ -701,7 +824,8 @@ public sealed partial class MapSidebarWindow
         if (on)
         {
             var edge = style.Edge ?? config.TextEdge ?? Black;
-            if (ImGui.ColorEdit4("Border colour##line", ref edge, ImGuiColorEditFlags.NoInputs | ImGuiColorEditFlags.AlphaBar))
+            ImGui.SameLine();
+            if (ImGui.ColorEdit4("Colour##lineedge", ref edge, ImGuiColorEditFlags.NoInputs | ImGuiColorEditFlags.AlphaBar))
             {
                 style.Edge = edge;
                 style.EdgeOn = true;
@@ -710,9 +834,11 @@ public sealed partial class MapSidebarWindow
                 changed = true;
             }
 
+            if (Sliders.Reset("lineedge"))
+                (style.Edge, changed) = (null, true);
+
             var width = style.EdgeWidth > 0f ? style.EdgeWidth : Math.Max(shared, 1f);
-            ImGui.SetNextItemWidth(150f * Dalamud.Interface.Utility.ImGuiHelpers.GlobalScale);
-            if (ImGui.SliderFloat("Thickness##line", ref width, 0.5f, 3f, "%.1f"))
+            if (Sliders.Float("Thickness##line", ref width, 0.5f, 3f, "%.1f", 180f * Dalamud.Interface.Utility.ImGuiHelpers.GlobalScale, out _, 1f))
             {
                 style.EdgeWidth = width;
                 style.EdgeOn = true;
@@ -732,8 +858,10 @@ public sealed partial class MapSidebarWindow
             saveConfig();
         }
 
-        ImGui.EndPopup();
+        ImGui.Separator();
     }
+
+    private bool editingText;
 
     // Right-click anywhere on the panel.
     private void DrawStatusMenu()
@@ -745,145 +873,168 @@ public sealed partial class MapSidebarWindow
             saveConfig();
         }
 
-        if (textClicked is { } clicked)
+        // Anywhere on the window, over text, buttons and number boxes too.
+        var rightClicked = textClicked != null || (ImGui.IsWindowHovered(ImGuiHoveredFlags.AllowWhenBlockedByActiveItem)
+            && ImGui.IsMouseReleased(ImGuiMouseButton.Right));
+        if (cogClicked || rightClicked)
         {
+            editingText = textClicked != null;
+            if (textClicked is { } clicked)
+                editing = clicked;
+            // A click on some words opens on their own tab.
+            menuTabs["panelline"] = 0;
             textClicked = null;
-            editing = clicked;
-            ImGui.OpenPopup("##textmenu");
-        }
-        else if (cogClicked || (ImGui.IsWindowHovered() && ImGui.IsMouseReleased(ImGuiMouseButton.Right)))
-        {
             cogClicked = false;
             ImGui.OpenPopup("##statusmenu");
         }
 
-        DrawTextMenu();
+        MenuDock.Next();
         if (!ImGui.BeginPopup("##statusmenu"))
             return;
 
-        ImGui.TextColored(Theme.Pink, "Position");
-        // In the same order as MapCorner.
-        var chosen = (int)config.StatusCorner;
-        ImGui.SetNextItemWidth(150f * Dalamud.Interface.Utility.ImGuiHelpers.GlobalScale);
-        if (ImGui.Combo("##corner", ref chosen, "Upper left\0Upper right\0Lower right\0Lower left\0"))
-        {
-            config.StatusCorner = (MapCorner)chosen;
-            saveConfig();
-            log.Information("[Lists] Map panel moved to {0}.", config.StatusCorner);
-        }
+        using var plain = Fonts.Plain();
 
-        // Fine adjustment from that corner, in screen pixels. Ctrl makes the buttons step by 10.
-        var across = config.StatusOffsetX;
-        ImGui.SetNextItemWidth(150f * Dalamud.Interface.Utility.ImGuiHelpers.GlobalScale);
-        if (ImGui.InputInt("Right (px)##nudge", ref across, 1, 10))
-        {
-            config.StatusOffsetX = Math.Clamp(across, -4000, 4000);
-            panelColorsChanged = true;
-        }
+        var names = editingText ? new[] { "This text", "All text", "Box", "Position", "Show" } : new[] { "All text", "Box", "Position", "Show" };
+        MenuTitle("Editing: Lantern window");
+        var picked = TabRow(editingText ? "panelline" : "panel", names);
+        // 0 is the text that was clicked, when one was.
+        var tab = editingText ? picked : picked + 1;
+        if (tab == 0)
+            DrawTextOptions();
 
-        var down = config.StatusOffsetY;
-        ImGui.SetNextItemWidth(150f * Dalamud.Interface.Utility.ImGuiHelpers.GlobalScale);
-        if (ImGui.InputInt("Down (px)##nudge", ref down, 1, 10))
-        {
-            config.StatusOffsetY = Math.Clamp(down, -4000, 4000);
-            panelColorsChanged = true;
-        }
-
-        if ((config.StatusOffsetX != 0 || config.StatusOffsetY != 0) && ImGui.MenuItem("Back to the corner"))
-        {
-            config.StatusOffsetX = config.StatusOffsetY = 0;
-            saveConfig();
-        }
-
-        ImGui.Separator();
-        ImGui.TextColored(Theme.Pink, "Size");
-        var wide = config.StatusWidth;
-        ImGui.SetNextItemWidth(90f * Dalamud.Interface.Utility.ImGuiHelpers.GlobalScale);
-        if (ImGui.SliderInt("Width##size", ref wide, 140, 500))
-        {
-            config.StatusWidth = Math.Clamp(wide, 140, 500);
-            panelColorsChanged = true;
-        }
-
-        var letters = config.StatusTextSize;
-        ImGui.SetNextItemWidth(90f * Dalamud.Interface.Utility.ImGuiHelpers.GlobalScale);
-        if (ImGui.SliderInt("##alltext", ref letters, 70, 200, "%d%%"))
-        {
-            config.StatusTextSize = Math.Clamp(letters, 70, 200);
-            panelColorsChanged = true;
-        }
-
-        // The same size in pixels, for typing an exact one.
-        var normal = Plugin.PluginInterface.UiBuilder.DefaultFontSpec.SizePx;
-        var pixels = (int)Math.Round(normal * config.StatusTextSize / 100f);
-        ImGui.SameLine();
-        ImGui.SetNextItemWidth(95f * Dalamud.Interface.Utility.ImGuiHelpers.GlobalScale);
-        // Anything out of range is a number still being typed.
-        if (ImGui.InputInt("All text (px)##panelpx", ref pixels, 1) && pixels >= normal * 0.7f - 0.5f && pixels <= normal * 2f + 0.5f)
-        {
-            config.StatusTextSize = Math.Clamp((int)Math.Round(pixels * 100f / normal), 70, 200);
-            panelColorsChanged = true;
-        }
-
-        ImGui.Separator();
-        ImGui.TextColored(Theme.Pink, "Colours");
+        var scale = Dalamud.Interface.Utility.ImGuiHelpers.GlobalScale;
         const ImGuiColorEditFlags Flags = ImGuiColorEditFlags.NoInputs | ImGuiColorEditFlags.AlphaBar;
-        var back = PanelBack;
-        if (ImGui.ColorEdit4("Background", ref back, Flags))
+        if (tab == 1)
         {
-            config.StatusBack = back;
-            panelColorsChanged = true;
-        }
-
-        var backEdge = config.PanelEdge ?? Black;
-        var backWidth = config.PanelEdgeWidth;
-        if (BorderButton("Background", ref backEdge, ref backWidth))
-        {
-            config.PanelEdge = backEdge;
-            config.PanelEdgeWidth = backWidth;
-            panelColorsChanged = true;
-        }
-
-        var text = PanelText;
-        if (ImGui.ColorEdit4("All text", ref text, Flags))
-        {
-            config.StatusText = text;
-            panelColorsChanged = true;
-        }
-
-        var textEdge = config.TextEdge ?? Black;
-        var textWidth = config.TextEdgeWidth;
-        if (BorderButton("Text", ref textEdge, ref textWidth))
-        {
-            config.TextEdge = textEdge;
-            config.TextEdgeWidth = textWidth;
-            // "All text" means all of it: borders set on single texts give way.
-            foreach (var style in config.PanelStyles.Values)
+            var face = config.StatusFont;
+            ImGui.SetNextItemWidth(150f * scale);
+            if (Fonts.Combo("Font##panelfont", ref face, "Same as Lantern"))
             {
-                style.EdgeOn = null;
-                style.Edge = null;
-                style.EdgeWidth = 0f;
+                config.StatusFont = face;
+                saveConfig();
             }
-            panelColorsChanged = true;
+
+            var normal = Plugin.PluginInterface.UiBuilder.DefaultFontSpec.SizePx;
+            var pixels = (int)Math.Round(normal * config.StatusTextSize / 100f);
+            ImGui.SetNextItemWidth(150f * scale);
+            // Anything out of range is a number still being typed.
+            if (ImGui.InputInt("Size (px)##panelpx", ref pixels, 1) && pixels >= normal * 0.7f - 0.5f && pixels <= normal * 2f + 0.5f)
+            {
+                config.StatusTextSize = Math.Clamp((int)Math.Round(pixels * 100f / normal), 70, 200);
+                panelColorsChanged = true;
+            }
+
+            if (Sliders.Reset("panelpx"))
+                (config.StatusTextSize, panelColorsChanged) = (new Configuration().StatusTextSize, true);
+
+            var text = PanelText;
+            if (ImGui.ColorEdit4("Text colour", ref text, Flags))
+            {
+                config.StatusText = text;
+                panelColorsChanged = true;
+            }
+
+            if (Sliders.Reset("paneltext"))
+                (config.StatusText, panelColorsChanged) = (null, true);
+
+            var textEdge = config.TextEdge ?? Black;
+            var textWidth = config.TextEdgeWidth;
+            if (EdgeRows("Stroke", "text", ref textEdge, ref textWidth))
+            {
+                config.TextEdge = textEdge;
+                config.TextEdgeWidth = textWidth;
+                // All text means all of it: strokes set on single lines give way.
+                foreach (var style in config.PanelStyles.Values)
+                {
+                    style.EdgeOn = null;
+                    style.Edge = null;
+                    style.EdgeWidth = 0f;
+                }
+
+                panelColorsChanged = true;
+            }
+
+            var accent = PanelAccent;
+            if (ImGui.ColorEdit4("Timer colour", ref accent, Flags))
+            {
+                config.StatusAccent = accent;
+                panelColorsChanged = true;
+            }
+
+            if (Sliders.Reset("paneltimer"))
+                (config.StatusAccent, panelColorsChanged) = (null, true);
+
+            var accentEdge = config.TimerEdge ?? Black;
+            var accentWidth = config.TimerEdgeWidth;
+            if (EdgeRows("Timer stroke", "timer", ref accentEdge, ref accentWidth))
+            {
+                config.TimerEdge = accentEdge;
+                config.TimerEdgeWidth = accentWidth;
+                panelColorsChanged = true;
+            }
         }
 
-        var accent = PanelAccent;
-        if (ImGui.ColorEdit4("Timer", ref accent, Flags))
+        if (tab == 2)
         {
-            config.StatusAccent = accent;
-            panelColorsChanged = true;
+            var back = PanelBack;
+            if (ImGui.ColorEdit4("Background", ref back, Flags))
+            {
+                config.StatusBack = back;
+                panelColorsChanged = true;
+            }
+
+            if (Sliders.Reset("panelback"))
+                (config.StatusBack, panelColorsChanged) = (null, true);
+
+            var backEdge = config.PanelEdge ?? Black;
+            var backWidth = config.PanelEdgeWidth;
+            if (EdgeRows("Border", "box", ref backEdge, ref backWidth))
+            {
+                config.PanelEdge = backEdge;
+                config.PanelEdgeWidth = backWidth;
+                panelColorsChanged = true;
+            }
+
+            var wide = config.StatusWidth;
+            if (Sliders.Int("Width##size", ref wide, 140, 500, "%d", 230f * scale, out _, new Configuration().StatusWidth))
+            {
+                config.StatusWidth = Math.Clamp(wide, 140, 500);
+                panelColorsChanged = true;
+            }
         }
 
-        var accentEdge = config.TimerEdge ?? Black;
-        var accentWidth = config.TimerEdgeWidth;
-        if (BorderButton("Timer", ref accentEdge, ref accentWidth))
+        if (tab == 3)
         {
-            config.TimerEdge = accentEdge;
-            config.TimerEdgeWidth = accentWidth;
-            panelColorsChanged = true;
+            // In the same order as MapCorner.
+            var chosen = (int)config.StatusCorner;
+            ImGui.SetNextItemWidth(150f * scale);
+            if (Chevrons.Combo("Corner##corner", ref chosen, "Upper left\0Upper right\0Lower right\0Lower left\0"))
+            {
+                config.StatusCorner = (MapCorner)chosen;
+                saveConfig();
+                log.Information("[Lists] Map panel moved to {0}.", config.StatusCorner);
+            }
+
+            // Fine adjustment from that corner, in screen pixels. Ctrl makes the arrows step by 10.
+            var (across, down) = (config.StatusOffsetX, config.StatusOffsetY);
+            var nudged = Sliders.Pad("nudge", ref across, ref down, -1000, 1000, -1000, 1000, ImGui.GetIO().KeyCtrl ? 10 : 1, out var settled);
+            if (nudged)
+                (config.StatusOffsetX, config.StatusOffsetY) = (across, down);
+            if (nudged || settled)
+                panelColorsChanged = true;
+
+            if ((config.StatusOffsetX != 0 || config.StatusOffsetY != 0) && ImGui.MenuItem("Back to the corner"))
+            {
+                config.StatusOffsetX = config.StatusOffsetY = 0;
+                saveConfig();
+            }
         }
 
-        if (ImGui.MenuItem("Reset colours"))
+        if (tab == 4)
+            DrawPanelShows();
+
+        ImGui.Separator();
+        if (ImGui.MenuItem("Reset colours and strokes"))
         {
             config.StatusBack = config.StatusText = config.StatusAccent = null;
             config.PanelEdge = config.TextEdge = config.TimerEdge = null;
@@ -892,29 +1043,29 @@ public sealed partial class MapSidebarWindow
             saveConfig();
         }
 
-        ImGui.Separator();
         if (ImGui.MenuItem("All settings..."))
             settings.Open = true;
+        plain?.Dispose();
         ImGui.EndPopup();
     }
 
-    private void DrawOrderArrows(string key)
+    /// <summary>What the Lantern window lists when nothing is running; in its right-click menu and in Settings.</summary>
+    public void DrawPanelShows()
     {
-        var at = tickOrder.IndexOf(key);
-        var size = ImGui.GetTextLineHeight();
-        if (Theme.IconCircle($"##first{key}", FontAwesomeIcon.ArrowUp, at > 0 ? PanelText : PanelMuted, size, false) && at > 0)
-            Swap(at, at - 1);
-        ImGui.SameLine(0, 2f);
-        if (Theme.IconCircle($"##later{key}", FontAwesomeIcon.ArrowDown, at < tickOrder.Count - 1 ? PanelText : PanelMuted, size, false)
-            && at >= 0 && at < tickOrder.Count - 1)
-            Swap(at, at + 1);
-        ImGui.SameLine();
-
-        void Swap(int from, int to)
+        void Show(string label, bool value, Action<bool> set)
         {
-            (tickOrder[from], tickOrder[to]) = (tickOrder[to], tickOrder[from]);
-            log.Information("[Lists] Order is now {0}.", string.Join(", ", tickOrder));
+            if (!ImGui.Checkbox(label, ref value))
+                return;
+            set(value);
+            saveConfig();
         }
+
+        Show("Timers##panelshow", config.PanelShowTimers, v => config.PanelShowTimers = v);
+        Show("Hunt bills##panelshow", config.PanelShowBills, v => config.PanelShowBills = v);
+        Show("What's ticked##panelshow", config.PanelShowTicked, v => config.PanelShowTicked = v);
+        Show("Farm, Gather and Unselect buttons##panelshow", config.PanelShowButtons, v => config.PanelShowButtons = v);
+        Show("Last run##panelshow", config.PanelShowSummary, v => config.PanelShowSummary = v);
+        Show("This session##panelshow", config.StatusExpanded, v => config.StatusExpanded = v);
     }
 
     // What a name on the panel is, for the heading of its options.
@@ -929,64 +1080,1024 @@ public sealed partial class MapSidebarWindow
         _ => "NPC name",
     };
 
-    // One row per ticked entry: its name, how many are on the map, and when a dead one is back.
+    // How many kills each monster is farmed for, by name; 0 or missing is no limit.
+    private readonly Dictionary<string, int> huntAmounts = new(StringComparer.OrdinalIgnoreCase);
+    // Which drop each monster is farmed for; 0 or missing counts kills.
+    private readonly Dictionary<string, uint> huntDrops = new(StringComparer.OrdinalIgnoreCase);
+    // The row being dragged to another place in the order.
+    private string? dragRow;
+
+    private string ItemTitle(uint id) => dataManager.GetExcelSheet<Lumina.Excel.Sheets.Item>().GetRowOrDefault(id)?.Name.ExtractText()
+        is { Length: > 0 } name ? name : $"Item {id}";
+
+    // With several things ticked, each folds behind a chevron; these are the ones you've opened.
+    private readonly HashSet<string> openTicked = new(StringComparer.OrdinalIgnoreCase);
+
+    private bool Fold(string id, bool folds)
+    {
+        if (!folds)
+            return true;
+
+        var open = openTicked.Contains(id);
+        if (Theme.AccentIcon($"##fold{id}", open ? FontAwesomeIcon.ChevronDown : FontAwesomeIcon.ChevronRight,
+                Theme.AccentText, Theme.AccentText, ImGui.GetFrameHeight()))
+        {
+            open = !open;
+            if (open)
+                openTicked.Add(id);
+            else
+                openTicked.Remove(id);
+        }
+
+        ImGui.SameLine(0f, 2f * Dalamud.Interface.Utility.ImGuiHelpers.GlobalScale);
+        return open;
+    }
+
+    // One row per ticked monster, place or item: a dot in its colour, its name, and how many of it to do.
     private void DrawTicked(List<List<MapEntity>> ticked)
     {
         if (ticked.Count == 0)
             return;
 
         const int Most = 8;
+        var monsters = new List<System.Action>();
+        var items = new List<System.Action>();
+        var others = new List<System.Action>();
+        var folds = ticked.Count > 1 || (wants.TryGetValue(ticked[0][0].GroupKey, out var first) && first.Items.Count > 1);
+
         foreach (var group in ticked.Take(Most))
         {
             var key = group[0].GroupKey;
-            // With several ticked, arrows set which goes first.
-            if (ticked.Count > 1)
-                DrawOrderArrows(key);
+            var category = group[0].Category;
+            var fishing = category == EntityCategory.Fishing;
+            var chosen = wants.TryGetValue(key, out var want) ? ItemsAt(group).Where(want.Items.Contains).ToList() : new List<uint>();
 
-            PanelLine(group[0].Name, NameStyleOf(key, ColorFor(group[0])).Color, $"name|{key}", NameKind(group[0].Category));
-
-            ImGui.SameLine();
-            PanelLine($"{group.Count(e => e.HasPosition) - seen.DeadSpots(group).Count}", PanelMuted, "counts", "Counts");
-            // Every dead one's wait, soonest first, under the name.
-            if (config.ShowRespawnRing && seen.Waits(group) is { Count: > 0 } waits)
-            {
-                const int PerLine = 4;
-                for (var i = 0; i < waits.Count; i += PerLine)
-                {
-                    PanelLine($"  {(i == 0 ? "back in " : string.Empty)}{string.Join("  ", waits.Skip(i).Take(PerLine).Select(w => $"{(int)w.TotalMinutes}:{w.Seconds:00}"))}",
-                        PanelAccent, "timers", "Respawn timers", true);
-                }
-            }
-
-            // The fish or items ticked at this spot.
-            if (!wants.TryGetValue(key, out var want))
-                continue;
-
-            var chosen = ItemsAt(group).Where(want.Items.Contains).ToList();
-            var fishing = group[0].Category == EntityCategory.Fishing;
             foreach (var item in chosen)
             {
-                ImGui.AlignTextToFramePadding();
-                PanelLine($"  {ItemName(item)}", PanelMuted, "items", "Item names");
-                if (!fish.Active && !gather.Active)
+                items.Add(() =>
                 {
-                    ImGui.SameLine();
-                    var box = ImGui.GetFontSize() * 2.6f;
-                    // To the right edge, or straight after a name too long for that.
-                    ImGui.SetCursorPosX(Math.Max(ImGui.GetCursorPosX(), ImGui.GetWindowContentRegionMax().X - box));
-                    DrawAmount(item, want.Amount, box);
-                }
+                    var shown = Fold($"item{item}", folds);
+                    RowName(ItemTitle(item), key, group, ticked.Count, $"name|{key}", NameKind(category));
+                    var amount = itemAmounts.GetValueOrDefault(item, want!.Amount);
+                    if (!shown)
+                    {
+                        RowAside($"{SessionStats.Carried(item)} / {amount}");
+                        return;
+                    }
 
-                if (fishing)
-                    DrawFishTip(item);
+                    if (Stepper($"item{item}", ref amount, 1, "items"))
+                        itemAmounts[item] = amount;
+                    RowNote($"{group[0].Name} \u00b7 have {SessionStats.Carried(item)}", PanelMuted, "items", "Item notes");
+                    if (fishing)
+                        DrawFishTip(item);
+                });
             }
 
-            if (chosen.Count > 0 && !fish.Active && !gather.Active)
-                DrawGoControls(group, key, ItemsAt(group));
+            if (chosen.Count > 0)
+                continue;
+
+            if (category is not (EntityCategory.Monster or EntityCategory.HuntMark))
+            {
+                others.Add(() => RowName(group[0].Name, key, group, ticked.Count, $"name|{key}", NameKind(category)));
+                continue;
+            }
+
+            // One farmed for something it drops is listed as that item.
+            var drop = huntDrops.GetValueOrDefault(group[0].Name);
+            var place = monsters.Count + items.Count + 1;
+            (drop == 0 ? monsters : items).Add(() => DrawHuntRow(group, ticked.Count, drop, place));
         }
+
+        dropRows.Clear();
+        DrawRowGroup("Monsters", monsters);
+        DrawRowGroup("Items", items);
+        DrawRowGroup(monsters.Count + items.Count > 0 ? "Others" : string.Empty, others);
 
         if (ticked.Count > Most)
             PanelLine($"+{ticked.Count - Most}", PanelMuted, "counts", "Counts");
+
+        if (dragRow != null && DropRow(dragRow) is { } onto)
+            MoveTicked(dragRow, onto);
+        if (!ImGui.IsMouseDown(ImGuiMouseButton.Left))
+            dragRow = null;
+    }
+
+    // Headings you've closed; they start open.
+    private readonly HashSet<string> closedRowGroups = new();
+
+    // A heading with its count and a line, over its rows. No title means no heading.
+    private void DrawRowGroup(string title, List<System.Action> rows)
+    {
+        if (rows.Count == 0)
+            return;
+
+        var scale = Dalamud.Interface.Utility.ImGuiHelpers.GlobalScale;
+        ImGui.Spacing();
+        if (title.Length > 0)
+        {
+            var closed = closedRowGroups.Contains(title);
+            var side = ImGui.GetFrameHeight();
+            var clicked = Theme.AccentIcon($"##group{title}", closed ? FontAwesomeIcon.ChevronRight : FontAwesomeIcon.ChevronDown,
+                Theme.AccentText, Theme.AccentText, side);
+            ImGui.SameLine(0f, 4f * scale);
+            ImGui.AlignTextToFramePadding();
+            ImGui.TextColored(Theme.AccentText, $"{title} ({rows.Count})");
+            clicked |= ImGui.IsItemClicked();
+            var after = ImGui.GetItemRectMax();
+            var right = ImGui.GetWindowPos().X + ImGui.GetWindowContentRegionMax().X;
+            var middle = after.Y - (ImGui.GetItemRectSize().Y / 2f);
+            if (right > after.X + (10f * scale))
+                ImGui.GetWindowDrawList().AddLine(new Vector2(after.X + (6f * scale), middle), new Vector2(right, middle),
+                    ImGui.GetColorU32(PanelMuted with { W = 0.4f }), scale);
+
+            if (clicked)
+            {
+                closed = !closed;
+                if (closed)
+                    closedRowGroups.Add(title);
+                else
+                    closedRowGroups.Remove(title);
+            }
+
+            if (closed)
+                return;
+        }
+
+        foreach (var row in rows)
+            row();
+    }
+
+    // A short note at the right end of a closed row.
+    private static void RowAside(string text)
+    {
+        var right = ImGui.GetWindowContentRegionMax().X - ImGui.CalcTextSize(text).X;
+        ImGui.SameLine();
+        ImGui.SetCursorPosX(Math.Max(right, ImGui.GetCursorPosX()));
+        ImGui.TextColored(Theme.Muted, text);
+    }
+
+    private void DrawHuntRow(List<MapEntity> group, int rows, uint drop, int place)
+    {
+        var key = group[0].GroupKey;
+        var category = group[0].Category;
+        var several = rows > 1;
+        var name = drop == 0 ? group[0].Name : ItemTitle(drop);
+        var kills = huntAmounts.GetValueOrDefault(group[0].Name);
+        var up = group.Count(e => e.HasPosition) - seen.DeadSpots(group).Count;
+
+        var card = CardOpen();
+        var over = CardTitle(card, several ? $"{place}. {name}" : name, key == dragRow ? PanelAccent : PanelText, $"name|{key}", NameKind(category),
+            drop == 0 ? $"{up} up" : $"have {SessionStats.Carried(drop)}", several);
+        if (several)
+            dropRows.Add((key, card.Start.Y));
+        if (over)
+        {
+            if (dragRow == null)
+                ImGui.SetTooltip("Drag to change the order");
+            if (ImGui.IsMouseClicked(ImGuiMouseButton.Left))
+                dragRow = key;
+        }
+
+        var picked = drop;
+        if (CardNumbers(card, $"kill{key}", ref kills, drop == 0 ? "kills" : "items", group, key, ref picked, out var chose))
+            huntAmounts[group[0].Name] = kills;
+        if (chose)
+            huntDrops[group[0].Name] = picked;
+
+        void Note(string text, Vector4 colour, string styleKey, string label)
+        {
+            ImGui.SetCursorPosX(card.StartX + card.Inside);
+            PanelLine(text, colour, styleKey, label, false, card.StartX + card.Width - card.Pad);
+        }
+
+        if (category == EntityCategory.HuntMark && SpecialMarks.For(group[0].DataId, dataManager) is { } special)
+        {
+            Note(MarkLine(group[0].DataId, special), PanelAccent, "items", "Item notes");
+            ImGui.SetCursorPosX(card.StartX + card.Inside);
+            if (!Manual && (special.Work != SpecialMarks.Work.None || MarkFates.For(group[0].DataId, dataManager) != null)
+                && Theme.SmallButton($"Do that##panel{key}"))
+                DoMark(key, group);
+        }
+
+        if (drop != 0)
+            Note($"from {group[0].Name} \u00b7 {up} up", PanelMuted, "items", "Item notes");
+
+        var waits = config.ShowRespawnRing ? seen.Waits(group).ToList() : null;
+        var mark = config.ShowRespawnRing ? seen.MarkNote(group) : string.Empty;
+        if (mark.Length > 0 || waits is { Count: > 0 })
+            Note(mark.Length > 0 ? mark : $"next back {Clock(waits!.Min())}", PanelAccent, "timers", "Respawn timers");
+
+        CardClose(card, ColorFor(group[0]));
+    }
+
+    private static string Clock(TimeSpan wait) => $"{(int)wait.TotalMinutes}:{wait.Seconds:00}";
+
+    // Where each draggable row starts, noted as they're drawn: letting go anywhere on a row counts.
+    private readonly List<(string Id, float Top)> dropRows = new();
+
+    // While dragging, a line shows where the row will land. Returns the row it was let go on.
+    private string? DropRow(string dragging)
+    {
+        var mouse = ImGui.GetMousePos();
+        var left = ImGui.GetWindowPos().X;
+        var bottom = ImGui.GetCursorScreenPos().Y;
+        var slack = ImGui.GetFrameHeight();
+        if (dropRows.Count == 0 || mouse.X < left || mouse.X > left + ImGui.GetWindowSize().X
+            || mouse.Y < dropRows[0].Top - slack || mouse.Y > bottom + slack)
+            return null;
+
+        var onto = Math.Max(dropRows.FindLastIndex(r => r.Top <= mouse.Y), 0);
+        var from = dropRows.FindIndex(r => r.Id == dragging);
+        if (from < 0 || dropRows[onto].Id == dragging)
+            return null;
+
+        // Above the row when moving up, under it when moving down.
+        var at = onto < from ? dropRows[onto].Top : onto + 1 < dropRows.Count ? dropRows[onto + 1].Top : bottom;
+        var scale = Dalamud.Interface.Utility.ImGuiHelpers.GlobalScale;
+        ImGui.GetWindowDrawList().AddLine(new Vector2(left + (6f * scale), at - scale),
+            new Vector2(left + ImGui.GetWindowSize().X - (6f * scale), at - scale), ImGui.GetColorU32(Theme.AccentText), 2f * scale);
+        return ImGui.IsMouseReleased(ImGuiMouseButton.Left) ? dropRows[onto].Id : null;
+    }
+
+    private void MoveTicked(string moved, string onto)
+    {
+        var to = tickOrder.IndexOf(onto);
+        if (to < 0 || moved == onto || !tickOrder.Remove(moved))
+            return;
+
+        tickOrder.Insert(to, moved);
+        log.Information("[Lists] Order is now {0}.", string.Join(", ", tickOrder));
+    }
+
+    // The dot and the name. Dragging one onto another row changes which goes first.
+    private void RowName(string name, string key, List<MapEntity> group, int rows, string styleKey, string label)
+    {
+        var scale = Dalamud.Interface.Utility.ImGuiHelpers.GlobalScale;
+        ImGui.AlignTextToFramePadding();
+        var at = ImGui.GetCursorScreenPos();
+        var middle = at + new Vector2(6f * scale, ImGui.GetFrameHeight() / 2f);
+        var tint = ImGui.GetColorU32(ColorFor(group[0]));
+        if (!Icons.Draw(ImGui.GetWindowDrawList(), middle, 6f * scale, IconOf(key), tint, 0, 0f))
+            ImGui.GetWindowDrawList().AddCircleFilled(middle, 4f * scale, tint);
+        ImGui.SetCursorPosX(ImGui.GetCursorPosX() + (18f * scale));
+        PanelLine(name, PanelText, styleKey, label);
+        if (rows < 2)
+            return;
+
+        dropRows.Add((key, at.Y));
+        if (!ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenBlockedByActiveItem))
+            return;
+
+        if (dragRow == null)
+            ImGui.SetTooltip("Drag to change the order");
+        if (ImGui.IsMouseClicked(ImGuiMouseButton.Left))
+            dragRow = key;
+    }
+
+    private void RowNote(string text, Vector4 color, string key, string label)
+    {
+        ImGui.SetCursorPosX(ImGui.GetCursorPosX() + (14f * Dalamud.Interface.Utility.ImGuiHelpers.GlobalScale));
+        PanelLine(text, color, key, label);
+    }
+
+    // Minus, the number (drag it, or double-click to type) and plus, at the right end of the row. Shift steps by 10.
+    private bool Stepper(string id, ref int value, int least, string unit)
+    {
+        var button = ImGui.GetFrameHeight();
+        var box = ImGui.GetFontSize() * 2.6f;
+        var gap = 2f * Dalamud.Interface.Utility.ImGuiHelpers.GlobalScale;
+        var width = (2 * button) + box + (2 * gap) + Math.Max(ImGui.CalcTextSize("kills").X, ImGui.CalcTextSize("items").X) + ImGui.GetStyle().ItemSpacing.X;
+        var right = ImGui.GetWindowContentRegionMax().X;
+        ImGui.SameLine();
+        // Beside the name when there is room, on a line of its own when there isn't.
+        if (ImGui.GetCursorPosX() > right - width)
+            ImGui.NewLine();
+        ImGui.SetCursorPosX(Math.Max(ImGui.GetCursorPosX(), right - width));
+
+        var changed = StepperBox(id, ref value, least);
+        ImGui.SameLine();
+        ImGui.TextColored(PanelMuted, unit);
+        return changed;
+    }
+
+    private bool StepperBox(string id, ref int value, int least)
+    {
+        var button = ImGui.GetFrameHeight();
+        var box = ImGui.GetFontSize() * 2.6f;
+        var gap = 2f * Dalamud.Interface.Utility.ImGuiHelpers.GlobalScale;
+        var before = value;
+        var step = ImGui.GetIO().KeyShift ? 10 : 1;
+        if (ImGui.Button($"-##{id}", new Vector2(button, button)))
+            value -= step;
+        ImGui.SameLine(0f, gap);
+        ImGui.SetNextItemWidth(box);
+        ImGui.DragInt($"##n{id}", ref value, 0.2f, least, 9999, value == 0 ? "\u221e" : "%d");
+        ImGui.SameLine(0f, gap);
+        if (ImGui.Button($"+##{id}", new Vector2(button, button)))
+            value += step;
+
+        value = Math.Clamp(value, least, 9999);
+        return value != before;
+    }
+
+    // "Count kills", or one of the things this monster drops.
+    private bool DropChoice(string id, IEnumerable<uint> monsters, ref uint item, float? width = null)
+    {
+        var drops = monsters.SelectMany(MonsterDrops.Of).Distinct().ToList();
+        if (drops.Count == 0)
+            return false;
+
+        var picked = item;
+        if (width == null)
+            ImGui.SetCursorPosX(ImGui.GetCursorPosX() + (14f * Dalamud.Interface.Utility.ImGuiHelpers.GlobalScale));
+        ImGui.SetNextItemWidth(width ?? -1f);
+        var shown = item == 0 ? (width == null ? "Count kills" : "Kills") : width == null ? $"Count {ItemTitle(item)}" : ItemTitle(item);
+        if (Chevrons.BeginCombo($"##drop{id}", shown))
+        {
+            foreach (var choice in drops.Prepend(0u))
+            {
+                if (ImGui.Selectable(choice == 0 ? "Count kills" : $"Count {ItemTitle(choice)}##{choice}", item == choice))
+                    picked = choice;
+            }
+
+            ImGui.EndCombo();
+        }
+
+        if (picked == item)
+            return false;
+
+        item = picked;
+        log.Information("[Farm] {0} chosen to count for {1}.", picked == 0 ? "Kills" : ItemTitle(picked), id);
+        return true;
+    }
+
+    // Farm, Gather or Fish for what's ticked, then Route and Clear.
+    // Everything ticked, each with a cross to take it off; it stays open while you pick.
+    private void DrawUnselectList()
+    {
+        if (!ImGui.BeginPopup("##unselect"))
+            return;
+
+        using var plain = Fonts.Plain();
+        var size = ImGui.GetFrameHeight() * 0.85f;
+        string? gone = null;
+        foreach (var key in InOrder().Where(selectedGroups.Contains))
+        {
+            if (Theme.AccentIcon($"##untick{key}", FontAwesomeIcon.Times, Theme.Muted, Theme.AccentText, size))
+                gone = key;
+            ImGui.SameLine();
+            // Entries ticked in another zone have no name to hand here.
+            ImGui.TextUnformatted(groupedEntities.TryGetValue(key, out var group) ? group[0].Name : "Ticked in another zone");
+        }
+
+        if (gone != null)
+        {
+            selectedGroups.Remove(gone);
+            log.Information("[Lists] Unselected one entry; {0} left.", selectedGroups.Count);
+        }
+
+        ImGui.Separator();
+        if (ImGui.MenuItem("Unselect all"))
+        {
+            selectedGroups.Clear();
+            log.Information("Selection cleared.");
+        }
+
+        if (selectedGroups.Count == 0)
+            ImGui.CloseCurrentPopup();
+        plain?.Dispose();
+        ImGui.EndPopup();
+    }
+
+    private void DrawPanelActions()
+    {
+        ImGui.Spacing();
+        var scale = Dalamud.Interface.Utility.ImGuiHelpers.GlobalScale;
+        var icon = ImGui.GetFrameHeight();
+        var space = ImGui.GetStyle().ItemSpacing.X;
+        var monsters = Ticked(EntityCategory.Monster, EntityCategory.HuntMark);
+        var nodes = Ticked(EntityCategory.Mining, EntityCategory.Botany);
+        var fates = Ticked(EntityCategory.Fate, EntityCategory.Fate);
+        // Fishing is one spot at a time: the first in your order with fish ticked.
+        var spot = InOrder().FirstOrDefault(k => groupedEntities.TryGetValue(k, out var g)
+            && g[0].Category == EntityCategory.Fishing && wants.TryGetValue(k, out var w) && w.Items.Count > 0);
+        var jobs = (monsters.Count > 0 ? 1 : 0) + (nodes.Count > 0 ? 1 : 0) + (fates.Count > 0 ? 1 : 0) + (spot != null ? 1 : 0);
+        var icons = selectedGroups.Count > 1 ? 1 : 0;
+        var each = new Vector2(Math.Max((ImGui.GetContentRegionAvail().X - (icons * (icon + space)) - ((jobs - 1) * space)) / Math.Max(jobs, 1), 40f * scale), 0f);
+
+        if (Manual)
+            jobs = 0;
+
+        if (!Manual && monsters.Count > 0)
+        {
+            if (Theme.Button("Farm", each, on: true))
+                StartFarm(monsters);
+            ImGui.SameLine();
+        }
+
+        if (!Manual && nodes.Count > 0)
+        {
+            if (Theme.Button("Gather", each, on: true))
+            {
+                var items = InOrder().Where(k => wants.ContainsKey(k) && nodes.Any(n => n.GroupKey == k))
+                    .SelectMany(k => wants[k].Items).Distinct().ToList();
+                if (items.Count == 0)
+                    StartGather(nodes);
+                else
+                    StartGather(nodes, items, config.GatherAmount);
+            }
+
+            ImGui.SameLine();
+        }
+
+        if (!Manual && fates.Count > 0)
+        {
+            if (Theme.Button("Do FATE", each, on: true))
+                StartFate(fates);
+            ImGui.SameLine();
+        }
+
+        if (!Manual && spot != null)
+        {
+            if (Theme.Button("Fish", each, on: true))
+            {
+                var group = groupedEntities[spot];
+                StartFish(group[0], ItemsAt(group).Where(wants[spot].Items.Contains).ToList(), wants[spot].Amount);
+            }
+
+            ImGui.SameLine();
+        }
+
+        if (selectedGroups.Count > 1)
+        {
+            // Sorts the ticked entries so each is the nearest to the one before.
+            if (Theme.AccentIcon("##route", FontAwesomeIcon.Route, PanelText, PanelAccent, icon))
+                ShortRoute();
+            if (ImGui.IsItemHovered())
+                ImGui.SetTooltip("Order by shortest travel: nearest next");
+            ImGui.SameLine();
+        }
+
+        // On its own line, under whatever the buttons above came to.
+        if (jobs > 0 || selectedGroups.Count > 1)
+            ImGui.NewLine();
+        if (Theme.Button($"Unselect ({selectedGroups.Count})###panelunselect", new Vector2(ImGui.GetContentRegionAvail().X, 0f)))
+            ImGui.OpenPopup("##unselect");
+        DrawUnselectList();
+
+        if (!Manual && fates.Count > 0)
+        {
+            ChainBox();
+            DrawFateChoices();
+        }
+    }
+
+    private void ChainBox()
+    {
+        var chain = config.ChainFates;
+        if (!ImGui.Checkbox("Keep doing FATEs##chain", ref chain))
+            return;
+
+        config.ChainFates = chain;
+        saveConfig();
+        log.Information("[Fate] Going on to the next one: {0}.", chain);
+    }
+
+    // The special mark whose condition is being worked on.
+    private string? markJob;
+
+    // The condition, with when the sky or clock will allow it, and your own kills towards it.
+    private string MarkLine(uint nameId, SpecialMarks.Mark mark)
+    {
+        var line = mark.Condition;
+        var sky = Sky.Note(nameId, clientState.TerritoryType, dataManager);
+        if (sky.Length > 0)
+            line += $" \u00b7 {sky}";
+        if (mark.Work == SpecialMarks.Work.Kill)
+        {
+            var mine = farm.Session.Kills.Where(k => mark.Targets.Contains(k.Name, StringComparer.OrdinalIgnoreCase)).ToList();
+            line += " \u00b7 yours: " + (mine.Count == 0 ? "0" : string.Join(", ", mine.Select(k => $"{k.Name} {k.Count} of {mark.Count}")));
+        }
+
+        return line;
+    }
+
+    // Does whatever an S rank needs, where that is something Lantern can do.
+    private void DoMark(string key, List<MapEntity> group)
+    {
+        if (Manual)
+            return;
+
+        if (MarkFates.For(group[0].DataId, dataManager) is { } plan)
+        {
+            StartMarkFates(plan);
+            markJob = key;
+            return;
+        }
+
+        if (SpecialMarks.For(group[0].DataId, dataManager) is not { Work: not SpecialMarks.Work.None } mark)
+            return;
+
+        log.Information("[Hunt] {0}: {1}.", group[0].Name, mark.Condition);
+        if (mark.Work == SpecialMarks.Work.Walk)
+        {
+            var spots = group.Where(e => e.HasPosition).Select(e => e.World).ToList();
+            if (spots.Count > 0)
+            {
+                stoppedHere = true;
+                StopAll();
+                Patrol.Start(spots, mark.Targets.Length > 0 ? mark.Targets[0] : string.Empty);
+                markJob = key;
+                return;
+            }
+        }
+        if (mark.Work == SpecialMarks.Work.Kill)
+        {
+            var ids = SpecialMarks.Monsters(mark, dataManager);
+            var monsters = entities.Where(e => e.Category == EntityCategory.Monster && ids.Contains(e.DataId) && e.HasPosition).ToList();
+            if (monsters.Count > 0)
+            {
+                foreach (var name in monsters.Select(e => e.Name).Distinct())
+                {
+                    huntAmounts[name] = mark.Count;
+                    huntDrops.Remove(name);
+                }
+
+                StartFarm(monsters, own: true);
+                markJob = key;
+                return;
+            }
+        }
+        else
+        {
+            var items = SpecialMarks.Items(mark, dataManager);
+            var places = entities.Where(e => e.HasPosition && (mark.Work == SpecialMarks.Work.Fish
+                    ? e.Category == EntityCategory.Fishing
+                    : e.Category is EntityCategory.Mining or EntityCategory.Botany))
+                .GroupBy(e => e.GroupKey).Select(g => g.ToList())
+                .Where(g => ItemsAt(g).Any(items.Contains)).ToList();
+            if (places.Count > 0)
+            {
+                var wanted = ItemsAt(places[0]).Where(items.Contains).ToList();
+                foreach (var item in wanted)
+                    itemAmounts[item] = mark.Count;
+                if (mark.Work == SpecialMarks.Work.Fish)
+                    StartFish(places[0][0], wanted, mark.Count);
+                else
+                    StartGather(places.Where(g => ItemsAt(g).Any(wanted.Contains)).SelectMany(g => g).ToList(), wanted, mark.Count);
+                markJob = key;
+                return;
+            }
+        }
+
+        navStatus = $"Nothing in this zone's lists for: {mark.Condition}.";
+    }
+
+    // Whether a special mark or boss FATE is up, and if not, what is published about when it comes back.
+    private (string Text, bool Up)? SpecialStatus(List<MapEntity> group)
+    {
+        if (group[0].Category == EntityCategory.Fate && SpecialFates.Named(group[0].Name) is { } boss)
+        {
+            if (LiveFate(group) is { } live)
+                return ($"Up now \u00b7 {Clock(TimeSpan.FromSeconds(Math.Max((int)live.TimeRemaining, 0)))} left", true);
+            return ($"{boss.Respawn}. {boss.Plan.Condition}.", false);
+        }
+
+        if (group[0].Category != EntityCategory.HuntMark || group[0].Rank != "S" || SpecialMarks.For(group[0].DataId, dataManager) is not { } mark)
+            return null;
+
+        if (objectTable.Any(o => o is Dalamud.Game.ClientState.Objects.Types.IBattleNpc { IsDead: false } npc && npc.NameId == group[0].DataId))
+            return ("Up now, near you", true);
+
+        var window = mark.From == mark.To ? $"{mark.From} h" : $"{mark.From}-{mark.To} h";
+        return ($"Comes back {window} after it dies.", false);
+    }
+
+    /// <summary>Warnings, history and the rest around a run.</summary>
+    public Extras? Extras { get; set; }
+
+    /// <summary>Walks a mark's spawn points.</summary>
+    public Patrol Patrol { get; set; } = null!;
+
+    /// <summary>Picks up where Pause left off, or holds everything.</summary>
+    public void PauseRuns(bool pause)
+    {
+        if (pause)
+        {
+            farm.Pause();
+            Fates.Pause();
+        }
+        else
+        {
+            farm.Resume();
+            Fates.Resume();
+        }
+    }
+
+    /// <summary>Goes to do the closest FATE.</summary>
+    public void DoNearestFate()
+    {
+        // The chat command comes here too, so the switch is checked here and not only on the buttons.
+        if (Manual)
+        {
+            navStatus = "Automation is off. Turn it on in Settings, under General.";
+            switcher.Say?.Invoke(navStatus);
+            return;
+        }
+
+        stoppedHere = true;
+        StopAll();
+        if (!Fates.StartNearest())
+            navStatus = "No FATE is running that you can do.";
+    }
+
+    /// <summary>Does the FATEs; set up by the plugin.</summary>
+    public FateRunner Fates { get; set; } = null!;
+
+    private void StartMarkFates(MarkFates.Plan plan)
+    {
+        if (Manual)
+            return;
+
+        stoppedHere = true;
+        StopAll();
+        queue.Clear();
+        queueRunning = false;
+        navStatus = string.Empty;
+        Fates.Start(plan);
+    }
+
+    private void StartFate(List<MapEntity> group)
+    {
+        if (Manual)
+            return;
+
+        if (SpecialFates.Named(group[0].Name) is { } boss)
+        {
+            StartMarkFates(boss.Plan);
+            return;
+        }
+
+        travel = null;
+        queue.Clear();
+        queueRunning = false;
+        stoppedHere = true;
+        farm.Stop();
+        gather.Stop();
+        fish.Stop();
+        attune.Stop();
+        repairing.Stop();
+        movingGroup = null;
+        movePaused = false;
+        navigation.Stop();
+        navStatus = string.Empty;
+        Fates.Start((ushort)group[0].DataId, group[0].Name);
+    }
+
+    // What you had when the running job began, to sum it up when it stops.
+    private (DateTime At, int Kills, Dictionary<uint, int> Items)? jobStart;
+    private List<string>? summary;
+    private bool jobHadFates;
+
+    private static unsafe Dictionary<uint, int> BagCounts()
+    {
+        var counts = new Dictionary<uint, int>();
+        var inventory = FFXIVClientStructs.FFXIV.Client.Game.InventoryManager.Instance();
+        if (inventory == null)
+            return counts;
+
+        foreach (var type in new[] { FFXIVClientStructs.FFXIV.Client.Game.InventoryType.Inventory1, FFXIVClientStructs.FFXIV.Client.Game.InventoryType.Inventory2,
+            FFXIVClientStructs.FFXIV.Client.Game.InventoryType.Inventory3, FFXIVClientStructs.FFXIV.Client.Game.InventoryType.Inventory4,
+            FFXIVClientStructs.FFXIV.Client.Game.InventoryType.Crystals })
+        {
+            var container = inventory->GetInventoryContainer(type);
+            if (container == null)
+                continue;
+
+            for (var i = 0; i < container->Size; i++)
+            {
+                var slot = container->GetInventorySlot(i);
+                if (slot != null && slot->ItemId != 0)
+                    counts[slot->ItemId] = counts.GetValueOrDefault(slot->ItemId) + (int)slot->Quantity;
+            }
+        }
+
+        return counts;
+    }
+
+    // Set when the window ended a job itself (you pressed stop, or started something else), so it isn't cheered.
+    private bool stoppedHere;
+
+    private void WatchJob()
+    {
+        var running = farm.Name != null || gather.Active || fish.Active || Fates.Active || Patrol.Active;
+        jobHadFates |= Fates.Active;
+        if (running)
+            Extras?.Running(Fates.Active ? Fates.Problem : farm.Name != null ? farm.Problem : gather.Active ? gather.Problem : string.Empty);
+        if (running && jobStart == null)
+        {
+            Extras?.Started(Fates.Active);
+            jobHadFates = Fates.Active;
+            stoppedHere = false;
+            jobStart = (DateTime.UtcNow, farm.Session.Kills.Sum(k => k.Count), BagCounts());
+            summary = null;
+            return;
+        }
+
+        if (running || jobStart is not { } start)
+            return;
+
+        jobStart = null;
+        var took = DateTime.UtcNow - start.At;
+        // Finished by itself: your pixel self is pleased about it.
+        if (!stoppedHere && took.TotalSeconds >= 3)
+        {
+            selfTrick = selfChance.Next(3) switch { 0 => SelfTrick.Cheer, 1 => SelfTrick.Heart, _ => SelfTrick.Sparkle };
+            selfTrickAt = ImGui.GetTime();
+            log.Information("[Sky] Job finished: your pixel self reacts ({0}).", selfTrick);
+        }
+
+        stoppedHere = false;
+        // Something stopped before it got going isn't worth summing up.
+        if (took.TotalSeconds < 10)
+            return;
+
+        var kills = farm.Session.Kills.Sum(k => k.Count) - start.Kills + (jobHadFates ? Fates.Kills : 0);
+        var lines = new List<string> { $"{Clock(took)} \u00b7 {kills} kills" };
+        if (jobHadFates && Fates.Finished > 0)
+            lines.Add($"{Fates.Finished} FATEs");
+        lines.AddRange(BagCounts().Select(c => (Item: c.Key, Gained: c.Value - start.Items.GetValueOrDefault(c.Key)))
+            .Where(c => c.Gained > 0).OrderByDescending(c => c.Gained).Take(8)
+            .Select(c => $"+{c.Gained} {ItemTitle(c.Item)}"));
+        summary = lines;
+        Extras?.Ended(lines);
+        log.Information("[Summary] {0}", string.Join("; ", lines));
+    }
+
+    private void DrawSummary()
+    {
+        if (summary == null)
+            return;
+
+        PanelLine("Last run", PanelAccent, "session", "Session");
+        foreach (var line in summary)
+            PanelLine(line, PanelText, "session", "Session");
+        if (Theme.SmallButton("OK##summary"))
+            summary = null;
+    }
+
+    // Numbers being changed on a running job. They take effect once let go, so a drag past a low number can't end it.
+    private readonly Dictionary<string, int> runEdits = new(StringComparer.OrdinalIgnoreCase);
+
+    // A progress line with its own minus, number and plus.
+    private void RunRow(string text, string id, int current, int least, string unit)
+    {
+        ImGui.AlignTextToFramePadding();
+        PanelLine(text, PanelText, "goal", "Farm goal");
+        var value = runEdits.GetValueOrDefault(id, current);
+        if (Stepper($"run{id}", ref value, least, unit))
+            runEdits[id] = value;
+    }
+
+    // The monster being dragged up or down the running farm.
+    private string? runDrag;
+
+    private readonly record struct Card(Vector2 Start, float StartX, float Width, float Pad, float Inside);
+
+    // A monster's card: open it, draw its lines indented by Inside, then close it to paint the box behind.
+    private Card CardOpen()
+    {
+        var scale = Dalamud.Interface.Utility.ImGuiHelpers.GlobalScale;
+        var card = new Card(ImGui.GetCursorScreenPos(), ImGui.GetCursorPosX(), ImGui.GetContentRegionAvail().X, 7f * scale, 12f * scale);
+        var draw = ImGui.GetWindowDrawList();
+        // The box is drawn after its contents, once their height is known.
+        draw.ChannelsSplit(2);
+        draw.ChannelsSetCurrent(1);
+        ImGui.BeginGroup();
+        ImGui.Dummy(new Vector2(card.Width, card.Pad - ImGui.GetStyle().ItemSpacing.Y));
+        return card;
+    }
+
+    // The top line: a grip when it can be moved, the name, and a count at the right. True when pressed to drag.
+    private bool CardTitle(Card card, string name, Vector4 colour, string styleKey, string label, string aside, bool grip)
+    {
+        var scale = Dalamud.Interface.Utility.ImGuiHelpers.GlobalScale;
+        var draw = ImGui.GetWindowDrawList();
+        ImGui.SetCursorPosX(card.StartX + card.Inside);
+        var top = ImGui.GetCursorScreenPos();
+        if (grip)
+        {
+            var line = ImGui.GetTextLineHeight();
+            for (var i = -1; i <= 1; i++)
+            {
+                var y = top.Y + (line / 2f) + (i * 4f * scale);
+                draw.AddLine(new Vector2(top.X, y), new Vector2(top.X + (10f * scale), y), ImGui.GetColorU32(PanelMuted), 1.5f * scale);
+            }
+
+            ImGui.SetCursorPosX(card.StartX + card.Inside + (17f * scale));
+        }
+
+        PanelLine(name, colour, styleKey, label);
+        var right = card.StartX + card.Width - card.Pad - ImGui.CalcTextSize(aside).X;
+        ImGui.SameLine();
+        // Beside the name when there is room, under it when there isn't.
+        if (ImGui.GetCursorPosX() > right)
+            ImGui.NewLine();
+        ImGui.SetCursorPosX(Math.Max(ImGui.GetCursorPosX(), right));
+        PanelLine(aside, PanelMuted, "counts", "Counts");
+
+        return grip && ImGui.IsWindowHovered(ImGuiHoveredFlags.AllowWhenBlockedByActiveItem)
+            && ImGui.IsMouseHoveringRect(card.Start, new Vector2(card.Start.X + card.Width, ImGui.GetItemRectMax().Y));
+    }
+
+    private void CardClose(Card card, Vector4 stripe)
+    {
+        var scale = Dalamud.Interface.Utility.ImGuiHelpers.GlobalScale;
+        ImGui.Dummy(new Vector2(card.Width, card.Pad - ImGui.GetStyle().ItemSpacing.Y));
+        ImGui.EndGroup();
+
+        var draw = ImGui.GetWindowDrawList();
+        var end = new Vector2(card.Start.X + card.Width, ImGui.GetItemRectMax().Y);
+        draw.ChannelsSetCurrent(0);
+        draw.AddRectFilled(card.Start, end, ImGui.GetColorU32(PanelText with { W = 0.07f }), 6f * scale);
+        draw.AddRectFilled(card.Start, new Vector2(card.Start.X + (4f * scale), end.Y), ImGui.GetColorU32(stripe), 6f * scale, ImDrawFlags.RoundCornersLeft);
+        draw.ChannelsMerge();
+    }
+
+    // The card's second line: how many, then what to count. True when the number changed.
+    private bool CardNumbers(Card card, string id, ref int value, string unit, List<MapEntity> theirs, string dropId, ref uint item, out bool picked)
+    {
+        var scale = Dalamud.Interface.Utility.ImGuiHelpers.GlobalScale;
+        ImGui.SetCursorPosX(card.StartX + card.Inside);
+        var changed = StepperBox(id, ref value, 0);
+        ImGui.SameLine(0f, 8f * scale);
+        var room = Math.Max(card.StartX + card.Width - card.Pad - ImGui.GetCursorPosX(), 40f * scale);
+        picked = false;
+        if (theirs.Any(e => MonsterDrops.Of(e.DataId).Any()))
+        {
+            picked = DropChoice(dropId, theirs.Select(e => e.DataId).Distinct(), ref item, room);
+        }
+        else
+        {
+            ImGui.AlignTextToFramePadding();
+            ImGui.TextColored(PanelMuted, unit);
+        }
+
+        return changed;
+    }
+
+    // One farmed monster: its name and count, then how many to do and what to count. With more than one, the top
+    // line drags it up or down the order.
+    private void FarmCard((string Name, int Have, int Limit, uint Item) m, int place, bool several, List<List<MapEntity>> ticked)
+    {
+        var theirs = ticked.SelectMany(g => g).Where(e => string.Equals(e.Name, m.Name, StringComparison.OrdinalIgnoreCase)).ToList();
+        var count = m.Limit > 0 ? $"{Math.Min(m.Have, m.Limit)} of {m.Limit}" : $"{m.Have}";
+        if (m.Item == 0)
+            count += " killed";
+
+        var card = CardOpen();
+        var over = CardTitle(card, several ? $"{place}. {m.Name}" : m.Name, m.Name == runDrag ? PanelAccent : PanelText, "goal", "Farm goal", count, several);
+        if (several)
+            dropRows.Add((m.Name, card.Start.Y));
+        if (over)
+        {
+            if (runDrag == null)
+                ImGui.SetTooltip("Drag to change which is farmed first");
+            if (ImGui.IsMouseClicked(ImGuiMouseButton.Left))
+                runDrag = m.Name;
+        }
+
+        var id = $"kill:{m.Name}";
+        var value = runEdits.GetValueOrDefault(id, m.Limit);
+        var item = m.Item;
+        if (CardNumbers(card, $"run{id}", ref value, "kills", theirs, m.Name, ref item, out var picked))
+            runEdits[id] = value;
+        if (picked)
+        {
+            huntDrops[m.Name] = item;
+            farm.SetTarget(m.Name, item, m.Limit);
+        }
+
+        CardClose(card, theirs.Count > 0 ? ColorFor(theirs[0]) : PanelAccent);
+    }
+
+    // How far the running job is, with its numbers still open to change.
+    private void DrawRunning(List<List<MapEntity>> ticked)
+    {
+        if (Fates.Active)
+        {
+            Bar(Fates.Progress, 100);
+            var left = Fates.TimeLeft > TimeSpan.Zero ? $" \u00b7 {Clock(Fates.TimeLeft)} left" : string.Empty;
+            PanelLine($"{Fates.Progress}%{left}", PanelText, "goal", "Farm goal");
+            PanelLine(Fates.Status, PanelMuted, "items", "Item notes");
+            PanelLine($"{Fates.Finished} done \u00b7 {Fates.Kills} kills", PanelMuted, "counts", "Counts");
+            PanelLine($"{Fates.GemsHeld} gemstones (+{Fates.GemsGained})", PanelMuted, "counts", "Counts");
+            if (Fates.Plan is not { } plan)
+            {
+                ChainBox();
+                DrawFateChoices();
+            }
+            else if (plan.InARow > 0)
+                PanelLine($"{Fates.InARow} of {plan.InARow} in a row", PanelAccent, "timers", "Respawn timers");
+            else if (plan.NoneFailedFor > TimeSpan.Zero)
+                PanelLine($"{Clock(Fates.Unfailed)} of {Clock(plan.NoneFailedFor)} without a failure", PanelAccent, "timers", "Respawn timers");
+        }
+        else if (farm.Name != null)
+        {
+            var each = farm.PerMonster.ToList();
+            if (farm.Goal > 0)
+            {
+                Bar(farm.Progress, farm.Goal);
+                RunRow($"{farm.Progress} of {farm.Goal} {(farm.GoalItem == 0 ? "kills" : ItemTitle(farm.GoalItem))}",
+                    "goal", farm.Goal, 1, farm.GoalItem == 0 ? "kills" : "items");
+            }
+            else if (each.Count > 0 && each.All(m => m.Limit > 0))
+            {
+                Bar(each.Sum(m => Math.Min(m.Have, m.Limit)), each.Sum(m => m.Limit));
+            }
+            else
+            {
+                PanelLine($"{farm.Kills} kills", PanelText, "goal", "Farm goal");
+            }
+
+            var place = 0;
+            dropRows.Clear();
+            foreach (var m in each.OrderBy(m => farm.Rank(m.Name)).ToList())
+                FarmCard(m, ++place, each.Count > 1, ticked);
+
+            if (runDrag != null && DropRow(runDrag) is { } under)
+            {
+                string? Key(string monster) => InOrder().Find(k => groupedEntities.TryGetValue(k, out var group)
+                    && group.Any(e => e.Name.Equals(monster, StringComparison.OrdinalIgnoreCase)));
+                if (Key(runDrag) is { } moved && Key(under) is { } target)
+                    MoveTicked(moved, target);
+            }
+
+            if (!ImGui.IsMouseDown(ImGuiMouseButton.Left))
+                runDrag = null;
+
+            var waits = config.ShowRespawnRing
+                ? ticked.Where(g => g[0].Category is EntityCategory.Monster or EntityCategory.HuntMark).SelectMany(seen.Waits).ToList()
+                : new List<TimeSpan>();
+            if (waits.Count > 0)
+                PanelLine($"next back {Clock(waits.Min())}", PanelAccent, "timers", "Respawn timers", true);
+        }
+        else if (gather.Active && gather.Wanted != 0)
+        {
+            Bar(gather.Got, gather.Amount);
+            RunRow($"{gather.Got} of {gather.Amount}", $"gather:{gather.Wanted}", gather.Amount, 1, "items");
+            if (gather.Next != 0)
+                PanelLine($"then {ItemTitle(gather.Next)}", PanelMuted, "items", "Item notes");
+        }
+        else if (fish.Active && fish.Wanted != 0)
+        {
+            Bar(fish.Got, fish.Amount);
+            RunRow($"{fish.Got} of {fish.Amount}", $"fish:{fish.Wanted}", fish.Amount, 1, "items");
+        }
+
+        if (runEdits.Count > 0 && !ImGui.IsAnyItemActive())
+            ApplyRunEdits();
+    }
+
+    private void ApplyRunEdits()
+    {
+        foreach (var (id, value) in runEdits)
+        {
+            var name = id[(id.IndexOf(':') + 1)..];
+            if (id == "goal")
+            {
+                farm.Goal = value;
+                log.Information("[Farm] Goal is now {0}.", value);
+            }
+            else if (id.StartsWith("kill:", StringComparison.Ordinal))
+            {
+                farm.SetTarget(name, farm.PerMonster.FirstOrDefault(m => string.Equals(m.Name, name, StringComparison.OrdinalIgnoreCase)).Item, value);
+                // Kept for the next time it is farmed.
+                huntAmounts[name] = value;
+            }
+            else if (uint.TryParse(name, out var item))
+            {
+                if (id.StartsWith("gather:", StringComparison.Ordinal))
+                    gather.SetAmount(item, value);
+                else
+                    fish.SetAmount(item, value);
+                itemAmounts[item] = value;
+            }
+        }
+
+        runEdits.Clear();
+    }
+
+    private void Bar(int done, int of)
+    {
+        var size = new Vector2(ImGui.GetContentRegionAvail().X, 6f * Dalamud.Interface.Utility.ImGuiHelpers.GlobalScale);
+        var at = ImGui.GetCursorScreenPos();
+        var list = ImGui.GetWindowDrawList();
+        list.AddRectFilled(at, at + size, ImGui.GetColorU32(PanelText with { W = 0.12f }), size.Y / 2f);
+        var part = of <= 0 ? 0f : Math.Clamp((float)done / of, 0f, 1f);
+        if (part > 0f)
+            list.AddRectFilled(at, at + new Vector2(size.X * part, size.Y), ImGui.GetColorU32(PanelAccent), size.Y / 2f);
+        ImGui.Dummy(size);
     }
 
     private FishTimes? fishTimes;
@@ -1122,19 +2233,24 @@ public sealed partial class MapSidebarWindow
                 log.Information("[Sets] Loaded '{0}' ({1} entries).", name, keys.Count);
             }
 
+            MenuDock.Next();
             if (ImGui.BeginPopupContextItem($"##setmenu{name}"))
             {
-                if (ImGui.MenuItem("Replace with what's ticked") && selectedGroups.Count > 0)
+                using var plain = Fonts.Plain();
+                MenuTitle($"Saved set: {name}");
+                if (MenuRow(FontAwesomeIcon.Sync, "Replace with what's ticked") && selectedGroups.Count > 0)
                     SaveSet(name);
-                if (ImGui.MenuItem("Copy share code"))
+                if (MenuRow(FontAwesomeIcon.Copy, "Copy share code"))
                     ImGui.SetClipboardText(ShareCodes.Make("set", new ShareCodes.SavedSet(name, keys.ToArray())));
-                if (ImGui.MenuItem("Delete"))
+                ImGui.Separator();
+                if (MenuRow(FontAwesomeIcon.Trash, "Delete", danger: true))
                 {
                     config.SavedSets.Remove(name);
                     saveConfig();
                     log.Information("[Sets] Deleted '{0}'.", name);
                 }
 
+                plain?.Dispose();
                 ImGui.EndPopup();
             }
         }
@@ -1152,7 +2268,7 @@ public sealed partial class MapSidebarWindow
 
     private void DrawSession()
     {
-        if (!farm.Session.Any || !ImGui.TreeNode("This session"))
+        if (!farm.Session.Any || !Chevrons.Tree("This session"))
             return;
 
         foreach (var (name, count) in farm.Session.Kills)
@@ -1167,8 +2283,6 @@ public sealed partial class MapSidebarWindow
         ImGui.TreePop();
     }
 
-    private bool showFavourites, showSets;
-
     // The undocked window's size before it was minimized.
     private Vector2? restoreSize;
     private bool restoreOnce;
@@ -1177,12 +2291,6 @@ public sealed partial class MapSidebarWindow
     private void DrawName()
     {
         using var font = settings.SidebarFont.Available ? settings.SidebarFont.Push() : null;
-        if (settings.Icon.TryGetWrap(out var icon, out _))
-        {
-            ImGui.Image(icon.Handle, new Vector2(ImGui.GetTextLineHeight()));
-            ImGui.SameLine(0, 4f * Dalamud.Interface.Utility.ImGuiHelpers.GlobalScale);
-        }
-
         ImGui.TextColored(Theme.Text, "Will-");
         ImGui.SameLine(0, 0);
         Theme.DanglingText("o", Theme.BrandPink);
@@ -1200,15 +2308,59 @@ public sealed partial class MapSidebarWindow
         DrawName();
 
         var after = ImGui.GetCursorPos();
+        ImGui.SetCursorPos(new Vector2(right - (button * 3) - (8f * scale), top.Y));
+        DrawSwapSidesButton(button);
+
         ImGui.SetCursorPos(new Vector2(right - (button * 2) - (4f * scale), top.Y));
         if (Theme.ThemeButton("##sidetheme", config, button))
         {
             log.Information("[Settings] Theme {0}, season {1}, seasonal {2}.", config.Theme, config.Season,
-                config.SeasonDecorations ? "on" : "off");
+                config.SeasonDecorations || config.HolidayDecorations == true ? "on" : "off");
             saveConfig();
         }
 
         ImGui.SetCursorPos(new Vector2(right - button, top.Y));
+        DrawMinimizeButton(button);
+
+        ImGui.SetCursorPos(new Vector2(after.X, Math.Max(after.Y, top.Y + button)));
+        if (!config.ListMinimized)
+            Theme.AccentBar();
+    }
+
+    // One click puts the window on the other side of the map; an undocked one goes back beside it.
+    private void DrawSwapSidesButton(float button)
+    {
+        var toRight = config.Dock == SidebarDock.Left;
+        if (Theme.IconCircle("##swapside", FontAwesomeIcon.ExchangeAlt, Theme.Text, button))
+        {
+            config.Dock = toRight ? SidebarDock.Right : SidebarDock.Left;
+            saveConfig();
+            log.Information("[Lists] Sidebar moved to the {0} of the map.", toRight ? "right" : "left");
+        }
+
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip(toRight ? "Move to the right of the map" : "Move to the left of the map");
+    }
+
+    // The same for Lantern: the matching corner across the map, its nudge mirrored.
+    private void SwapLanternSide()
+    {
+        config.StatusCorner = config.StatusCorner switch
+        {
+            MapCorner.UpperLeft => MapCorner.UpperRight,
+            MapCorner.UpperRight => MapCorner.UpperLeft,
+            MapCorner.LowerLeft => MapCorner.LowerRight,
+            _ => MapCorner.LowerLeft,
+        };
+        config.StatusOffsetX = -config.StatusOffsetX;
+        saveConfig();
+        log.Information("[Lists] Lantern moved to the {0} corner.", config.StatusCorner);
+    }
+
+    private static float MinimizedWidth => (22f * Dalamud.Interface.Utility.ImGuiHelpers.GlobalScale) + (ImGui.GetStyle().WindowPadding.X * 2f);
+
+    private void DrawMinimizeButton(float button)
+    {
         var minimized = config.ListMinimized;
         if (Theme.IconCircle("##min", minimized ? FontAwesomeIcon.Plus : FontAwesomeIcon.Minus, Theme.Text, button))
         {
@@ -1223,17 +2375,40 @@ public sealed partial class MapSidebarWindow
 
         if (ImGui.IsItemHovered())
             ImGui.SetTooltip(minimized ? "Expand" : "Minimize");
-
-        ImGui.SetCursorPos(new Vector2(after.X, Math.Max(after.Y, top.Y + button)));
-        if (!config.ListMinimized)
-            Theme.AccentBar();
     }
 
-    private static readonly string[] DefaultOrder = { "npc", "monster", "hunt", "fate", "aether", "gathering" };
+    // Minimized: the button, then the name read from top to bottom.
+    private void DrawUprightTitle()
+    {
+        DrawMinimizeButton(22f * Dalamud.Interface.Utility.ImGuiHelpers.GlobalScale);
+        DrawSwapSidesButton(22f * Dalamud.Interface.Utility.ImGuiHelpers.GlobalScale);
+        ImGui.Spacing();
+        using var font = settings.SidebarFont.Available ? settings.SidebarFont.Push() : null;
+        ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new Vector2(0f, -3f * Dalamud.Interface.Utility.ImGuiHelpers.GlobalScale));
+        const string name = "Will-o-Lantern";
+        for (var i = 0; i < name.Length; i++)
+        {
+            var letter = name[i] == '-' ? "\u00b7" : name[i].ToString();
+            ImGui.SetCursorPosX(Math.Max(0f, (ImGui.GetWindowWidth() - ImGui.CalcTextSize(letter).X) / 2f));
+            // The "o" on its own is the pink one.
+            ImGui.TextColored(i == 5 ? Theme.BrandPink : Theme.Text, letter);
+        }
+
+        ImGui.PopStyleVar();
+    }
+
+    private static readonly string[] DefaultOrder = { "npc", "monster", "hunt", "fate", "quest", "players", "aether", "gathering", "sight" };
 
     // The saved order, with anything it doesn't mention added at the end.
     private List<string> SectionOrder() =>
         config.ListOrder.Where(DefaultOrder.Contains).Concat(DefaultOrder).Distinct().ToList();
+
+    // True when the zone has aether currents and you have every one of them.
+    private bool AllCurrentsFound()
+    {
+        var currents = groupedEntities.Values.Where(g => g[0].Category == EntityCategory.AetherCurrent).ToList();
+        return currents.Count > 0 && currents.All(g => Attuned(g[0]));
+    }
 
     // The list being dragged by its header button, and where each list header was drawn this frame.
     private string? draggedSection;
@@ -1245,17 +2420,24 @@ public sealed partial class MapSidebarWindow
         if (SectionOrder().All(config.HiddenLists.Contains))
             Theme.Wrapped("Every list is hidden. Turn them back on in Settings.", Theme.Muted);
 
-        foreach (var section in SectionOrder().Where(s => !config.HiddenLists.Contains(s)))
+        var order = SectionOrder().Where(s => !config.HiddenLists.Contains(s) && (config.ShowEmptyLists || HasSomething(s))).ToList();
+        var heading = string.Empty;
+        foreach (var section in ListGroups.SelectMany(g => order.Where(g.Sections.Contains)))
         {
+            if (GroupOf(section) != heading)
+                GroupHeading(heading = GroupOf(section));
+
             switch (section)
             {
                 case "npc":
-                    var npcCount = groupedEntities.Values.Count(g => g[0].Category == EntityCategory.Npc);
-                    if (Header($"NPCs ({npcCount})###NpcGroup", section, EntityCategory.Npc, EntityCategory.Vendor, EntityCategory.CardPlayer))
+                    var npcCount = groupedEntities.Values.Count(g => g[0].Category is EntityCategory.Npc or EntityCategory.Vendor
+                        or EntityCategory.Repair or EntityCategory.CardPlayer);
+                    if (Header($"NPCs ({npcCount})###NpcGroup", section, EntityCategory.Npc, EntityCategory.Vendor, EntityCategory.Repair, EntityCategory.CardPlayer))
                     {
                         ImGui.Indent();
                         DrawCategory(EntityCategory.Npc);
                         DrawCategory(EntityCategory.Vendor);
+                        DrawCategory(EntityCategory.Repair);
                         DrawCategory(EntityCategory.CardPlayer);
                         ImGui.Unindent();
                     }
@@ -1274,7 +2456,13 @@ public sealed partial class MapSidebarWindow
                     DrawCategory(EntityCategory.Fate, section);
                     break;
 
+                case "quest":
+                    DrawQuestSection();
+                    break;
+
                 case "aether":
+                    if (config.HideFoundCrystals && AllCurrentsFound())
+                        break;
                     DrawCategory(EntityCategory.AetherCurrent, section);
                     break;
 
@@ -1291,11 +2479,24 @@ public sealed partial class MapSidebarWindow
                     }
 
                     break;
+
+                case "players":
+                    DrawPlayersSection();
+                    break;
+
+                case "sight":
+                    DrawSightSection();
+                    break;
             }
         }
-
-        DragSection();
     }
+
+    // The tools and tabs under the line are ordered among themselves, the lists above it among themselves.
+    private List<string> OrderOf(string section) => DefaultOrder.Contains(section) ? SectionOrder() : ExtraOrder();
+
+    // Extra items for the next header's right-click menu.
+    private System.Action? headerMenu;
+    private System.Action? headerDanger;
 
     // Every favourite: the ones in this zone can be ticked and used; the rest are listed under their zone.
     private void DrawFavourites()
@@ -1323,27 +2524,37 @@ public sealed partial class MapSidebarWindow
             saveConfig();
         }
 
-        if (Theme.Button("Farm all favourites", on: queueRunning))
+        if (!Manual && Theme.Button("Farm all favourites", on: queueRunning))
             StartQueue();
         if (queueRunning)
             Theme.Wrapped($"{queue.Count} waiting after this one.", Theme.Muted);
 
-        if (groups.Count > 0)
-            ImGui.TextColored(Theme.Pink, "In this zone");
-
-        EntityCategory? heading = null;
-        foreach (var group in groups)
+        // A heading for each kind, closed until clicked: what's in this zone first, then the ones elsewhere.
+        var away = Elsewhere();
+        foreach (var category in Enum.GetValues<EntityCategory>())
         {
-            if (heading != group[0].Category)
-            {
-                heading = group[0].Category;
-                ImGui.TextColored(Theme.Muted, CategoryLabel(group[0].Category));
-            }
+            var here = groups.Where(g => g[0].Category == category).ToList();
+            var there = away.Where(f => f.Key.StartsWith($"{category}|", StringComparison.Ordinal)).ToList();
+            if (here.Count + there.Count == 0)
+                continue;
 
-            DrawEntry(group);
+            // While searching they open by themselves, under ids of their own so your folding comes back after.
+            var searching = searchText.Length > 0;
+            if (searching)
+                ImGui.SetNextItemOpen(true);
+            ImGui.PushStyleColor(ImGuiCol.Text, Theme.AccentText);
+            var open = Chevrons.Tree($"{CategoryLabel(category)} ({here.Count + there.Count})###favcat{category}{(searching ? "search" : string.Empty)}",
+                ImGuiTreeNodeFlags.NoTreePushOnOpen);
+            ImGui.PopStyleColor();
+            if (!open)
+                continue;
+
+            ImGui.Indent();
+            foreach (var group in here)
+                DrawEntry(group);
+            DrawElsewhere(there);
+            ImGui.Unindent();
         }
-
-        DrawElsewhere();
     }
 
     private void RememberFavouriteZones()
@@ -1364,10 +2575,9 @@ public sealed partial class MapSidebarWindow
             saveConfig();
     }
 
-    // Favourites that aren't in this zone. They can't be marked from here, only removed.
-    private void DrawElsewhere()
-    {
-        var away = config.Favourites
+    // Favourites that aren't in this zone.
+    private List<(string Key, string Name, string Zones)> Elsewhere() =>
+        config.Favourites
             .Where(key => !groupedEntities.ContainsKey(key))
             .Select(key => (Key: key, Name: key.Split('|') is { Length: > 1 } parts ? parts[1] : key,
                 Zones: config.FavouriteZones.TryGetValue(key, out var zones) && zones.Count > 0
@@ -1379,12 +2589,9 @@ public sealed partial class MapSidebarWindow
             .ThenBy(f => f.Name)
             .ToList();
 
-        if (away.Count == 0)
-            return;
-
-        ImGui.Spacing();
-        ImGui.TextColored(Theme.Pink, "Other zones");
-
+    // They can't be marked from here: right-click to travel to them or remove them.
+    private void DrawElsewhere(List<(string Key, string Name, string Zones)> away)
+    {
         var lastZones = string.Empty;
         foreach (var favourite in away)
         {
@@ -1397,9 +2604,15 @@ public sealed partial class MapSidebarWindow
             ImGui.Selectable($"{favourite.Name}##away{favourite.Key}");
             if (ImGui.IsItemHovered())
                 ImGui.SetTooltip("Right-click to teleport there");
+            MenuDock.Next();
             if (ImGui.BeginPopupContextItem($"##awayctx{favourite.Key}"))
             {
-                if (config.FavouriteZones.TryGetValue(favourite.Key, out var known))
+                using var plain = Fonts.Plain();
+                MenuTitle(favourite.Name);
+                if (Manual && groupedEntities.TryGetValue(favourite.Key, out var nearby) && MayWalk(nearby[0].Category)
+                    && MenuRow(FontAwesomeIcon.Walking, "Move to"))
+                    MoveTo(nearby);
+                if (!Manual && config.FavouriteZones.TryGetValue(favourite.Key, out var known))
                 {
                     var monster = favourite.Key.StartsWith($"{EntityCategory.Monster}|", StringComparison.Ordinal);
                     var node = favourite.Key.StartsWith($"{EntityCategory.Mining}|", StringComparison.Ordinal)
@@ -1407,22 +2620,24 @@ public sealed partial class MapSidebarWindow
                     var hunt = favourite.Key.StartsWith($"{EntityCategory.HuntMark}|", StringComparison.Ordinal);
                     foreach (var zone in known.ToList())
                     {
-                        if (ImGui.MenuItem($"Move to ({ZoneName(zone)})"))
+                        if (MenuRow(FontAwesomeIcon.Walking, $"Move to ({ZoneName(zone)})"))
                             TravelTo(favourite.Key, zone, TripAction.Move);
-                        if ((monster || hunt) && ImGui.MenuItem($"Farm ({ZoneName(zone)})"))
+                        if ((monster || hunt) && MenuRow(FontAwesomeIcon.Crosshairs, $"Farm ({ZoneName(zone)})"))
                             TravelTo(favourite.Key, zone, TripAction.Farm);
-                        if (node && ImGui.MenuItem($"Gather ({ZoneName(zone)})"))
+                        if (node && MenuRow(FontAwesomeIcon.Leaf, $"Gather ({ZoneName(zone)})"))
                             TravelTo(favourite.Key, zone, TripAction.Gather);
                     }
                 }
 
-                if (ImGui.MenuItem("Remove favourite"))
+                ImGui.Separator();
+                if (MenuRow(FontAwesomeIcon.Trash, "Remove favourite", danger: true))
                 {
                     config.Favourites.Remove(favourite.Key);
                     config.FavouriteZones.Remove(favourite.Key);
                     saveConfig();
                 }
 
+                plain?.Dispose();
                 ImGui.EndPopup();
             }
         }
@@ -1436,6 +2651,10 @@ public sealed partial class MapSidebarWindow
 
     private unsafe void TravelTo(string key, uint zone, TripAction action)
     {
+        if (Manual)
+            return;
+
+        stoppedHere = true;
         StopAll();
         // The first aetheryte of the zone that the game lets you teleport to.
         var telepo = FFXIVClientStructs.FFXIV.Client.Game.UI.Telepo.Instance();
@@ -1457,13 +2676,34 @@ public sealed partial class MapSidebarWindow
     /// <summary>Called every frame: once a teleport lands and vnavmesh is ready, heads to the favourite.</summary>
     public void Tick()
     {
+        if (Manual && !wasManual)
+        {
+            stoppedHere = true;
+            StopAll();
+        }
+        wasManual = Manual;
+        PlaceGameMenu();
+        Patrol.Tick();
+        ErrandTick();
+        AlarmTick();
+        TimerBellTick();
         QueueTick();
         attune.Tick();
+        var wasRepairing = repairing.Active;
+        repairing.Tick();
+        if (wasRepairing)
+            navStatus = repairing.Status;
+        Fates.Tick();
+        if (Fates.TakeFinished() is { } fated)
+            navStatus = fated;
+        WatchJob();
         if (attune.TakeFinished() is { } attuned)
             navStatus = attuned;
         WatchHandoff();
         WatchSwitch();
+        WatchHenchman();
         WatchStuck();
+        WatchTrouble();
         if (fish.TakeFinished() is { } caught)
             navStatus = caught;
         if (gather.TakeFinished() is { } gathered)
@@ -1544,14 +2784,17 @@ public sealed partial class MapSidebarWindow
         ImGui.SetMouseCursor(ImGuiMouseCursor.ResizeNs);
         var mouse = ImGui.GetMousePos().Y;
         var direction = ImGui.GetIO().MouseDelta.Y;
-        var order = SectionOrder();
+        var order = OrderOf(moving);
         foreach (var (other, span) in headerSpans)
         {
-            if (other == moving || mouse < span.Top || mouse > span.Bottom)
+            if (other == moving || !order.Contains(other) || mouse < span.Top || mouse > span.Bottom)
                 continue;
 
             // Only move the way the mouse is going, so two headers don't swap back and forth.
-            var by = order.IndexOf(other) - order.IndexOf(moving);
+            if (GroupOf(other) != GroupOf(moving))
+                return;
+            var peers = order.Where(s => GroupOf(s) == GroupOf(moving)).ToList();
+            var by = peers.IndexOf(other) - peers.IndexOf(moving);
             if (by * direction > 0)
                 MoveSection(moving, by);
             return;
@@ -1560,12 +2803,21 @@ public sealed partial class MapSidebarWindow
 
     private void MoveSection(string section, int by)
     {
-        var order = SectionOrder();
-        var from = order.IndexOf(section);
-        var to = Math.Clamp(from + by, 0, order.Count - 1);
-        order.RemoveAt(from);
-        order.Insert(to, section);
-        config.ListOrder = order;
+        var order = OrderOf(section);
+        // Steps are counted among the rows under the same heading.
+        var peers = order.Where(s => GroupOf(s) == GroupOf(section)).ToList();
+        var from = peers.IndexOf(section);
+        var to = Math.Clamp(from + by, 0, peers.Count - 1);
+        if (to == from)
+            return;
+
+        var at = order.IndexOf(peers[to]);
+        order.Remove(section);
+        order.Insert(at, section);
+        if (DefaultOrder.Contains(section))
+            config.ListOrder = order;
+        else
+            config.ExtraOrder = order;
         saveConfig();
     }
 
@@ -1590,6 +2842,7 @@ public sealed partial class MapSidebarWindow
 
         if (ImGui.BeginPopup($"##picker{id}"))
         {
+            using var plain = Fonts.Plain();
             ImGui.SetNextItemWidth(260f * Dalamud.Interface.Utility.ImGuiHelpers.GlobalScale);
             changed = ImGui.ColorPicker4($"##pick{id}", ref color, ImGuiColorEditFlags.NoOptions | ImGuiColorEditFlags.NoLabel);
             extra?.Invoke();
@@ -1600,6 +2853,7 @@ public sealed partial class MapSidebarWindow
                 ImGui.CloseCurrentPopup();
             }
 
+            plain?.Dispose();
             ImGui.EndPopup();
         }
 
@@ -1647,6 +2901,13 @@ public sealed partial class MapSidebarWindow
                 colorsChanged = true;
             }
 
+            if (Sliders.Reset("markname"))
+            {
+                foreach (var other in targets)
+                    config.EntryNameColors.Remove(other);
+                colorsChanged = true;
+            }
+
             ImGui.SameLine();
             BorderControls(key, targets, NameBorderOf, config.EntryNameBorders);
             SizeSlider(key, targets, forName: true);
@@ -1664,6 +2925,13 @@ public sealed partial class MapSidebarWindow
                 config.EntryColors[other] = color;
             }
 
+            colorsChanged = true;
+        }
+
+        if (Sliders.Reset("markicon"))
+        {
+            foreach (var other in targets)
+                config.EntryColors.Remove(other);
             colorsChanged = true;
         }
 
@@ -1721,11 +2989,24 @@ public sealed partial class MapSidebarWindow
     // Aether currents are single small spots, so their mark starts out twice the size.
     // The icon picked for an entry, else its category's.
     private string IconOf(string key) => config.EntryIcons.TryGetValue(key, out var picked) ? picked
-        : groupedEntities.TryGetValue(key, out var group) ? Icons.Default(group[0].Category, group[0].Rank)
+        : groupedEntities.TryGetValue(key, out var group)
+            ? group[0].Crystal ? (group[0].Great ? Icons.Aetheryte : Icons.Shard)
+            : group[0].Category == EntityCategory.Fate && SpecialFates.Named(group[0].Name) != null ? "rainbow:F" : group[0].Category == EntityCategory.HuntMark && group[0].Rank == "S" ? "rainbow:S" : config.ListIcons.GetValueOrDefault(group[0].Category) ?? Icons.Default(group[0].Category, group[0].Rank)
         : string.Empty;
 
-    private Vector2 SizeOf(string key) => config.EntrySizes.GetValueOrDefault(key,
-        key.StartsWith("AetherCurrent|", StringComparison.Ordinal) ? new Vector2(2f, 1f) : Vector2.One);
+    private Vector2 SizeOf(string key) => config.EntrySizes.TryGetValue(key, out var own) ? own
+        : groupedEntities.TryGetValue(key, out var group) ? ListSizeOf(group[0].Category) : Vector2.One;
+
+    private Vector2 ListSizeOf(EntityCategory category) => config.ListSizes.TryGetValue(category, out var size) ? size
+        : new Vector2(UsualIconSize(category), 1f);
+
+    // Monsters come in crowds, so their icons start small; the few aether currents start big.
+    private static float UsualIconSize(EntityCategory category) => category switch
+    {
+        EntityCategory.Monster => 0.6f,
+        EntityCategory.AetherCurrent => 2f,
+        _ => 1f,
+    };
 
     // The aether currents ticked by the setting, and the zone they belong to.
     private readonly HashSet<string> autoTicked = new();
@@ -1748,7 +3029,7 @@ public sealed partial class MapSidebarWindow
         foreach (var group in groupedEntities.Values.Where(g => g[0].Category == EntityCategory.AetherCurrent))
         {
             var key = group[0].GroupKey;
-            if (Attuned(group[0].DataId))
+            if (Attuned(group[0]))
             {
                 if (autoTicked.Remove(key))
                     selectedGroups.Remove(key);
@@ -1762,17 +3043,9 @@ public sealed partial class MapSidebarWindow
     }
 
     // A bar to drag and a box to type the number into, both for the same value.
-    private static bool SliderAndBox(string label, ref float value, float min, float max)
+    private static bool SliderAndBox(string label, ref float value, float min, float max, float usual)
     {
-        var scale = Dalamud.Interface.Utility.ImGuiHelpers.GlobalScale;
-        ImGui.SetNextItemWidth(150f * scale);
-        var changed = ImGui.SliderFloat($"##bar{label}", ref value, min, max, "");
-        ImGui.SameLine();
-        ImGui.SetNextItemWidth(52f * scale);
-        changed |= ImGui.InputFloat($"{label}##box", ref value, 0f, 0f, "%.1f");
-        if (changed)
-            value = Math.Clamp(value, min, max);
-        return changed;
+        return Sliders.Float(label, ref value, min, max, "", 238f * Dalamud.Interface.Utility.ImGuiHelpers.GlobalScale, out _, usual);
     }
 
     // How big the name or the icon is on the map. Only that one is copied to the other targets.
@@ -1780,7 +3053,8 @@ public sealed partial class MapSidebarWindow
     {
         var size = SizeOf(key);
         var value = forName ? size.Y : size.X;
-        if (!SliderAndBox("Size", ref value, 0.5f, 3f))
+        var usual = forName || !groupedEntities.TryGetValue(key, out var group) ? 1f : UsualIconSize(group[0].Category);
+        if (!SliderAndBox("Size", ref value, 0.5f, 3f, usual))
             return;
 
         foreach (var other in targets)
@@ -1801,7 +3075,9 @@ public sealed partial class MapSidebarWindow
         var width = border.Width;
         var color = border.Color;
         var recolor = ImGui.ColorEdit4("Outline colour", ref color, ImGuiColorEditFlags.NoInputs);
-        var thickness = SliderAndBox("Outline", ref width, 0f, 4f);
+        if (Sliders.Reset("outline"))
+            (color, recolor) = (new MarkBorder().Color, true);
+        var thickness = SliderAndBox("Outline", ref width, 0f, 4f, new MarkBorder().Width);
         if (!thickness && !recolor)
             return false;
 
@@ -1821,7 +3097,7 @@ public sealed partial class MapSidebarWindow
         var monsters = Ticked(EntityCategory.Monster, EntityCategory.HuntMark);
         var nodes = Ticked(EntityCategory.Mining, EntityCategory.Botany);
 
-        if (monsters.Count > 0)
+        if (!Manual && monsters.Count > 0)
         {
             if (Theme.Button("Farm"))
                 StartFarm(monsters);
@@ -1830,7 +3106,7 @@ public sealed partial class MapSidebarWindow
 
         // A spot with items ticked has its own Gather button above, so there is only ever the one.
         var itemsTicked = nodes.Any(n => wants.TryGetValue(n.GroupKey, out var want) && want.Items.Count > 0);
-        if (nodes.Count > 0 && !itemsTicked)
+        if (!Manual && nodes.Count > 0 && !itemsTicked)
         {
             if (Theme.Button("Gather"))
                 StartGather(nodes);
@@ -1872,6 +3148,7 @@ public sealed partial class MapSidebarWindow
         if (order.Count == 0 || order[0].Length == 0)
             return false;
 
+        stoppedHere = true;
         StopAll();
         foreach (var id in order)
             choices.Enqueue(Handoff.Find(targets, id));
@@ -2013,6 +3290,7 @@ public sealed partial class MapSidebarWindow
         {
             log.Information("[Handoff] Nothing done for {0} minutes; taking {1} to be finished.",
                 config.AutoToggleIdleMinutes, doer.Label);
+            stoppedHere = true;
             StopAll();
             navStatus = $"{doer.Label} looks finished, so it was stopped.";
         }
@@ -2077,6 +3355,9 @@ public sealed partial class MapSidebarWindow
 
     private void StartGather(List<MapEntity> nodes, List<uint>? items = null, int count = 0, bool own = false)
     {
+        if (Manual)
+            return;
+
         var wanted = items is { Count: > 0 } ? items : nodes.Count > 0 ? ItemsAt(nodes) : new List<uint>();
         if (!own && nodes.Count > 0 && HandOver(Handoff.Gathering, config.GatherOrder, config.GatherCommand, "{item}",
                 wanted.Count > 0 ? ItemName(wanted[0]) : string.Empty, () => StartGather(nodes, items, count, true)))
@@ -2085,10 +3366,14 @@ public sealed partial class MapSidebarWindow
         if (!own)
             SuggestHandoff(config.GatherOrder, "gather");
 
+        stoppedHere = true;
         farm.Stop();
         gather.Stop();
         fish.Stop();
+        Fates.Stop();
+        Patrol.Stop();
         attune.Stop();
+        repairing.Stop();
         movingGroup = null;
         navStatus = string.Empty;
         navigation.Stop();
@@ -2097,6 +3382,9 @@ public sealed partial class MapSidebarWindow
 
     private void StartFish(MapEntity spot, List<uint> items, int count, bool own = false)
     {
+        if (Manual)
+            return;
+
         if (!own && HandOver(Handoff.Fishing, config.FishOrder, config.FishCommand, "{item}",
                 items.Count > 0 ? ItemName(items[0]) : string.Empty, () => StartFish(spot, items, count, true),
                 items.Select(i => (i, itemAmounts.GetValueOrDefault(i, count))).ToList()))
@@ -2105,8 +3393,12 @@ public sealed partial class MapSidebarWindow
         if (!own)
             SuggestHandoff(config.FishOrder, "fish");
 
+        stoppedHere = true;
         StopAll();
         navStatus = string.Empty;
+        stoppedHere = true;
+        Fates.Stop();
+        Patrol.Stop();
         fish.Start(spot, items, item => itemAmounts.GetValueOrDefault(item, count));
     }
 
@@ -2153,7 +3445,10 @@ public sealed partial class MapSidebarWindow
     private Dictionary<uint, string>? itemLevels;
 
     // "Lv 25 " before an item, with its stars; empty when the game gives it no gathering level.
-    private string LevelTag(uint item)
+    // The level, and whether you have yet to catch or gather it.
+    private string LevelTag(uint item) => Extras?.IsNew(item) != true ? LevelText(item) : LevelText(item).Length > 0 ? $"{LevelText(item)} \u00b7 new" : "new";
+
+    private string LevelText(uint item)
     {
         if (itemLevels == null)
         {
@@ -2258,7 +3553,7 @@ public sealed partial class MapSidebarWindow
         }
 
         var fishing = group[0].Category == EntityCategory.Fishing;
-        if (!Theme.SmallButton($"{(fishing ? "Fish" : "Gather")}##go{key}"))
+        if (Manual || !Theme.SmallButton($"{(fishing ? "Fish" : "Gather")}##go{key}"))
             return;
 
         // In the order listed, which is the order they're taken in.
@@ -2276,7 +3571,7 @@ public sealed partial class MapSidebarWindow
         var label = keys.Count > 1
             ? all ? "Remove selected favourites" : "Favourite selected"
             : all ? "Remove favourite" : "Favourite";
-        if (!ImGui.MenuItem(label))
+        if (!MenuRow(FontAwesomeIcon.Star, label))
             return;
 
         foreach (var key in keys)
@@ -2299,26 +3594,51 @@ public sealed partial class MapSidebarWindow
     // The same two actions in an entry's right-click menu, as the buttons at the top can be scrolled out of view.
     private void DrawSelectedMenu(EntityCategory category)
     {
+        if (Manual)
+            return;
+
         if (category is EntityCategory.Monster or EntityCategory.HuntMark)
         {
             var monsters = Ticked(EntityCategory.Monster, EntityCategory.HuntMark);
-            if (monsters.Count > 0 && ImGui.MenuItem("Farm selected"))
+            if (monsters.Count > 0 && MenuRow(FontAwesomeIcon.Crosshairs, "Farm selected"))
                 StartFarm(monsters);
         }
         else if (category is EntityCategory.Mining or EntityCategory.Botany)
         {
             var nodes = Ticked(EntityCategory.Mining, EntityCategory.Botany);
-            if (nodes.Count > 0 && ImGui.MenuItem("Gather selected"))
+            if (nodes.Count > 0 && MenuRow(FontAwesomeIcon.Leaf, "Gather selected"))
                 StartGather(nodes);
         }
     }
 
+    // People and monsters: walking to these stays when automation is off.
+    private static bool MayWalk(EntityCategory category) => category is EntityCategory.Npc or EntityCategory.Monster
+        or EntityCategory.HuntMark or EntityCategory.Vendor or EntityCategory.Repair or EntityCategory.CardPlayer;
+
+    // A walk to a spot that isn't on the list, such as a quest giver: tracked like any other, so it has Pause and Stop.
+    private void WalkTo(string name, System.Numerics.Vector3 at)
+    {
+        navigation.MoveNear(at);
+        movingGroup = navigation.Busy
+            ? new List<MapEntity> { new() { Category = EntityCategory.Npc, Name = name, DataId = 0, World = at } }
+            : null;
+        movePaused = false;
+        navStatus = movingGroup != null ? $"Moving to {name}." : "vnavmesh could not start a route.";
+    }
+
     private void MoveTo(List<MapEntity> group)
     {
+        if (Manual && !group.All(e => MayWalk(e.Category)))
+            return;
+
+        stoppedHere = true;
         farm.Stop();
         gather.Stop();
         fish.Stop();
+        Fates.Stop();
+        Patrol.Stop();
         attune.Stop();
+        repairing.Stop();
         navStatus = navigation.MoveTo(group);
         movingGroup = navigation.Busy ? group : null;
         movePaused = false;
@@ -2330,6 +3650,10 @@ public sealed partial class MapSidebarWindow
 
     private void StartQueue()
     {
+        if (Manual)
+            return;
+
+        stoppedHere = true;
         StopAll();
         queue.Clear();
         var here = clientState.TerritoryType;
@@ -2405,6 +3729,9 @@ public sealed partial class MapSidebarWindow
 
     private void StartFarm(List<MapEntity> group, bool fromQueue = false, bool own = false)
     {
+        if (Manual)
+            return;
+
         // The favourites queue needs to know when each one is done, so it stays with Lantern.
         if (!fromQueue && !own && group.Count > 0 && HandOver(Handoff.Hunting, config.HuntOrder, config.HuntCommand, "{monster}",
                 group[0].Name, () => StartFarm(group, false, true)))
@@ -2416,9 +3743,13 @@ public sealed partial class MapSidebarWindow
             queueRunning = false;
         }
 
+        stoppedHere = true;
         gather.Stop();
         fish.Stop();
+        Fates.Stop();
+        Patrol.Stop();
         attune.Stop();
+        repairing.Stop();
         movingGroup = null;
         movePaused = false;
         var message = farm.Start(group);
@@ -2426,17 +3757,40 @@ public sealed partial class MapSidebarWindow
             GoalFromShopping();
         if (queueRunning && farm.Name != null)
             farm.Goal = config.FavouriteKills;
+        else if (farm.Name != null)
+        {
+            var wanted = group.Select(e => e.Name).Distinct(StringComparer.OrdinalIgnoreCase)
+                .Select(n => (Name: n, Item: huntDrops.GetValueOrDefault(n), Amount: huntAmounts.GetValueOrDefault(n))).ToList();
+            // A number or drop set on a monster's row takes the place of the shopping list's.
+            if (wanted.Any(w => w.Amount > 0 || w.Item != 0))
+            {
+                farm.Goal = 0;
+                farm.GoalItem = 0;
+                foreach (var w in wanted)
+                    farm.SetTarget(w.Name, w.Item, w.Amount);
+            }
+        }
+
         // The farm line below already says what is being farmed; only keep a failure message.
         navStatus = farm.Name == null ? message : string.Empty;
     }
 
     public void StopAll()
     {
+        StopQuestionable();
+        markJob = null;
+        errand = null;
+        stoppedHere = true;
+        Patrol.Stop();
         travel = null;
+        stoppedHere = true;
         farm.Stop();
         gather.Stop();
         fish.Stop();
+        Fates.Stop();
+        Patrol.Stop();
         attune.Stop();
+        repairing.Stop();
         movingGroup = null;
         movePaused = false;
         navStatus = navigation.Stop();
@@ -2467,45 +3821,64 @@ public sealed partial class MapSidebarWindow
         var gathering = gather.Active;
         var angling = fish.Active;
         var attuning = attune.Active;
-        var paused = farming ? farm.Paused : gathering ? gather.Paused : angling ? fish.Paused
+        var fating = Fates.Active;
+        var paused = fating ? Fates.Paused : farming ? farm.Paused : gathering ? gather.Paused : angling ? fish.Paused
             : attuning ? attune.Paused : movePaused;
-        var count = farm.Goal > 0 ? $"{farm.Progress}/{farm.Goal}" : $"{farm.Progress}";
-        var text = farming ? $"{(paused ? "Paused" : farm.Resting ? "Resting" : "Farming")} {farm.Name}  {count}"
+        var text = fating ? $"{(paused ? "Paused: " : string.Empty)}{Fates.Name}"
+            : farming ? $"{(paused ? "Paused" : farm.Resting ? "Resting" : "Farming")} {farm.Name}"
             : gathering ? gather.Wanted == 0 ? $"{(paused ? "Paused" : "Gathering")} nodes"
-                : $"{(paused ? "Paused" : "Gathering")} {ItemName(gather.Wanted)}  {gather.Got}/{gather.Amount}"
-            : angling ? $"{(paused ? "Paused" : "Fishing")} {ItemName(fish.Wanted)}  {fish.Got}/{fish.Amount}"
+                : $"{(paused ? "Paused" : "Gathering")} {ItemName(gather.Wanted)}"
+            : angling ? $"{(paused ? "Paused" : "Fishing")} {ItemName(fish.Wanted)}"
             : attuning ? attune.Status
+            : Patrol.Active ? $"Walking spawn points: {Patrol.Left} left"
             : navStatus;
-        var problem = farming ? farm.Problem : gathering ? gather.Problem : angling ? fish.Problem
+        var problem = fating ? Fates.Problem : farming ? farm.Problem : gathering ? gather.Problem : angling ? fish.Problem
             : Handing ? stuckReason : string.Empty;
 
-        // Text on the left; the buttons that apply on the right of the same line.
-        var handed = !(farming || gathering || angling || attuning || movingGroup != null) && Handing;
-        var active = farming || gathering || angling || attuning || movingGroup != null || handed;
-        var expandable = farming || farm.Session.Any;
-        var size = ImGui.GetTextLineHeight() + (4f * Dalamud.Interface.Utility.ImGuiHelpers.GlobalScale);
-        var gap = ImGui.GetStyle().ItemSpacing.X;
-        // The cogwheel is always there.
-        var buttons = 1 + (active ? handed ? 1 : 2 : 0) + (expandable ? 1 : 0);
-        var top = ImGui.GetCursorPos();
-        var buttonsAt = ImGui.GetWindowContentRegionMax().X - (buttons * size) - (Math.Max(buttons - 1, 0) * gap);
-        var wrapAt = buttons > 0 ? buttonsAt - gap : 0f;
-        PanelLine(text.Length > 0 ? text : "Selected", PanelText, "status", "Status line", false, wrapAt);
-        if (problem.Length > 0)
-            PanelLine(problem, PanelText, "problem", "Warnings", false, wrapAt);
-        var after = ImGui.GetCursorPos();
-        ImGui.SetCursorPos(new Vector2(buttonsAt, top.Y));
-        if (Theme.IconCircle("##panelcog", FontAwesomeIcon.Cog, PanelText, size, false))
-            cogClicked = true;
-        if (ImGui.IsItemHovered())
-            ImGui.SetTooltip("Background, size and more");
-        if (expandable || active)
-            ImGui.SameLine();
+        var handed = !(fating || farming || gathering || angling || attuning || movingGroup != null) && (Handing || Patrol.Active || repairing.Active);
+        var active = fating || farming || gathering || angling || attuning || movingGroup != null || handed;
+        var title = !active ? "Lantern"
+            : paused ? "Paused"
+            : fating ? "FATE"
+            : farming ? farm.Resting ? "Resting" : "Farming"
+            : gathering ? "Gathering"
+            : angling ? "Fishing"
+            : attuning ? "Attuning"
+            : repairing.Active ? "Repairing"
+            : handed ? "Handed over"
+            : "Moving";
+        DrawPanelHeader(title, farming || farm.Session.Any);
 
+        // Under the header, what the job is on; the header already says which job.
+        var about = fating ? Fates.Name
+            : farming ? farm.Name ?? string.Empty
+            : gathering ? gather.Wanted == 0 ? "Nodes" : ItemName(gather.Wanted)
+            : angling ? ItemName(fish.Wanted)
+            : text;
+        if (about.Length > 0)
+            PanelLine(about, PanelText, "status", "Status line", false, 0f);
+        if (problem.Length > 0)
+            PanelLine(problem, PanelText, "problem", "Warnings", false, 0f);
+    }
+
+    // Along the top: what it's doing, and the cogwheel, over a pink line like the list's.
+    private void DrawPanelHeader(string title, bool expandable)
+    {
+        var scale = Dalamud.Interface.Utility.ImGuiHelpers.GlobalScale;
+        // The same buttons and heading font as the list window.
+        var size = 22f * scale;
+        var gap = ImGui.GetStyle().ItemSpacing.X;
+        var top = ImGui.GetCursorPos();
+        using (settings.SidebarFont.Available ? settings.SidebarFont.Push() : null)
+            PanelLine(title, title == "Lantern" ? PanelText : PanelAccent, "status", "Status line");
+
+        var buttons = expandable ? 3 : 2;
+        var after = ImGui.GetCursorPos();
+        ImGui.SetCursorPos(new Vector2(ImGui.GetWindowContentRegionMax().X - (buttons * size) - ((buttons - 1) * gap), top.Y));
         if (expandable)
         {
             var expanded = config.StatusExpanded;
-            if (Theme.IconCircle("##more", expanded ? FontAwesomeIcon.ChevronUp : FontAwesomeIcon.ChevronDown, PanelText, size, false))
+            if (Theme.AccentIcon("##more", expanded ? FontAwesomeIcon.ChevronUp : FontAwesomeIcon.ChevronDown, PanelText, PanelAccent, size))
             {
                 config.StatusExpanded = !expanded;
                 saveConfig();
@@ -2514,119 +3887,110 @@ public sealed partial class MapSidebarWindow
 
             if (ImGui.IsItemHovered())
                 ImGui.SetTooltip(expanded ? "Less" : "More");
-            if (active)
-                ImGui.SameLine();
+            ImGui.SameLine();
         }
 
-        if (active)
-            {
-            if (!handed)
-                DrawStopPause(farming, gathering, paused, size);
-            else
-            {
-                if (Theme.IconCircle("##stophanded", FontAwesomeIcon.Stop, PanelText, size, false))
-                    StopAll();
-                if (ImGui.IsItemHovered())
-                    ImGui.SetTooltip("Stop");
-            }
-        }
+        if (Theme.AccentIcon("##panelswap", FontAwesomeIcon.ExchangeAlt, PanelText, PanelAccent, size))
+            SwapLanternSide();
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip(config.StatusCorner is MapCorner.UpperRight or MapCorner.LowerRight
+                ? "Move to the left of the map" : "Move to the right of the map");
+        ImGui.SameLine();
 
-        ImGui.SetCursorPos(new Vector2(after.X, Math.Max(after.Y, top.Y + size + ImGui.GetStyle().ItemSpacing.Y)));
+        if (Theme.AccentIcon("##panelcog", FontAwesomeIcon.Cog, PanelText, PanelAccent, size))
+            cogClicked = true;
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip("Background, size and more");
+
+        ImGui.SetCursorPos(new Vector2(after.X, Math.Max(after.Y, top.Y + size + (6f * scale))));
+        Theme.AccentBar();
     }
 
-    private void DrawStopPause(bool farming, bool gathering, bool paused, float size)
+    // Pause and stop along the bottom while something runs.
+    private void DrawPanelControls()
     {
-        if (Theme.IconCircle("##pause", paused ? FontAwesomeIcon.Play : FontAwesomeIcon.Pause, PanelText, size, false))
+        var handed = Handing || Patrol.Active || repairing.Active;
+        var job = farm.Name != null || gather.Active || fish.Active || attune.Active || Fates.Active || movingGroup != null;
+        if (!job && !handed)
+            return;
+
+        ImGui.Spacing();
+        var width = ImGui.GetContentRegionAvail().X;
+        if (!job)
         {
-            if (farming)
+            if (Theme.Button("Stop##panelstop", new Vector2(width, 0f), on: true))
             {
-                if (paused)
-                    farm.Resume();
-                else
-                    farm.Pause();
+                stoppedHere = true;
+                StopAll();
             }
-            else if (gathering)
-            {
-                if (paused)
-                    gather.Resume();
-                else
-                    gather.Pause();
-            }
-            else if (fish.Active)
-            {
-                if (paused)
-                    fish.Resume();
-                else
-                    fish.Pause();
-            }
-            else if (attune.Active)
-            {
-                if (paused)
-                    attune.Resume();
-                else
-                    attune.Pause();
-            }
-            else if (paused)
-            {
-                MoveTo(movingGroup!);
-            }
-            else
-            {
-                movePaused = true;
-                navStatus = "Paused.";
-                navigation.Stop();
-            }
+            return;
         }
 
-        if (ImGui.IsItemHovered())
-            ImGui.SetTooltip(paused ? "Resume" : "Pause");
-
+        var paused = Fates.Active ? Fates.Paused : farm.Name != null ? farm.Paused : gather.Active ? gather.Paused
+            : fish.Active ? fish.Paused : attune.Active ? attune.Paused : movePaused;
+        var stop = width * 0.35f;
+        if (Theme.Button($"{(paused ? "Resume" : "Pause")}##panelpause", new Vector2(width - stop - ImGui.GetStyle().ItemSpacing.X, 0f), on: true))
+            TogglePause(paused);
         ImGui.SameLine();
-        if (Theme.IconCircle("##stop", FontAwesomeIcon.Stop, PanelText, size, false))
+        if (Theme.Button("Stop##panelstop", new Vector2(stop, 0f)))
+        {
+            stoppedHere = true;
             StopAll();
+        }
+    }
 
-        if (ImGui.IsItemHovered())
-            ImGui.SetTooltip("Stop");
+    private void TogglePause(bool paused)
+    {
+        var farming = farm.Name != null;
+        var gathering = gather.Active;
+        if (Fates.Active)
+        {
+            if (paused)
+                Fates.Resume();
+            else
+                Fates.Pause();
+        }
+        else if (farming)
+        {
+            if (paused)
+                farm.Resume();
+            else
+                farm.Pause();
+        }
+        else if (gathering)
+        {
+            if (paused)
+                gather.Resume();
+            else
+                gather.Pause();
+        }
+        else if (fish.Active)
+        {
+            if (paused)
+                fish.Resume();
+            else
+                fish.Pause();
+        }
+        else if (attune.Active)
+        {
+            if (paused)
+                attune.Resume();
+            else
+                attune.Pause();
+        }
+        else if (paused)
+        {
+            MoveTo(movingGroup!);
+        }
+        else
+        {
+            movePaused = true;
+            navStatus = "Paused.";
+            navigation.Stop();
+        }
     }
 
     // The number being typed, applied only once finished, so typing "15" doesn't stop at 1.
-    private int goalTyped;
-
-    /// <summary>What Farm counts towards, and where it stops.</summary>
-    private void DrawFarmGoal()
-    {
-        var items = dataManager.GetExcelSheet<Lumina.Excel.Sheets.Item>();
-        string ItemName(uint id) => items.GetRowOrDefault(id)?.Name.ExtractText() is { Length: > 0 } name ? name : $"Item {id}";
-
-        ImGui.SetNextItemWidth(-1f);
-        if (ImGui.BeginCombo("##goalitem", farm.GoalItem == 0 ? "Count kills" : $"Count {ItemName(farm.GoalItem)}"))
-        {
-            foreach (var id in farm.NameIds.SelectMany(MonsterDrops.Of).Distinct().Prepend(0u))
-            {
-                if (ImGui.Selectable(id == 0 ? "Count kills" : $"Count {ItemName(id)}##{id}", farm.GoalItem == id))
-                {
-                    // A new thing to count starts with no limit.
-                    farm.GoalItem = id;
-                    farm.Goal = 0;
-                }
-            }
-
-            ImGui.EndCombo();
-        }
-
-        if (!ImGui.IsAnyItemActive())
-            goalTyped = farm.Goal;
-        ImGui.SetNextItemWidth(ImGui.GetFontSize() * 6f);
-        ImGui.InputInt("Stop at##goal", ref goalTyped, 0);
-        if (ImGui.IsItemDeactivatedAfterEdit())
-        {
-            farm.Goal = Math.Max(goalTyped, 0);
-            log.Information("[Farm] Stop at {0} (item {1}; 0 counts kills).", farm.Goal, farm.GoalItem);
-        }
-
-        var so = farm.GoalItem == 0 ? $"Kills: {farm.Progress}" : $"In your bags: {farm.Progress}";
-        PanelLine(farm.Goal > 0 ? $"{so} of {farm.Goal}" : $"{so} (no limit)", PanelMuted, "goal", "Farm goal", false, 0f);
-    }
 
     /// <summary>The colour of the first of these lists (any list if none given) with something ticked.</summary>
     private Vector4? TickedColor(params EntityCategory[] categories)
@@ -2649,69 +4013,132 @@ public sealed partial class MapSidebarWindow
         var start = ImGui.GetCursorScreenPos();
         // Labels carry a count, so they need "###": the id is then only what follows, and a list
         // stays open or closed when the count changes (a new zone, a search).
-        // Top-level lists have a reorder button on top of the header, so the header must let it take clicks.
-        var headerFlags = ImGuiTreeNodeFlags.DefaultOpen;
-        // While searching the lists have their own ids, so they open to show results and your folding comes back after.
+        var headerFlags = ImGuiTreeNodeFlags.None;
+        // While searching the lists have their own ids, so your folding comes back after. All of them start closed.
         if (searchText.Length > 0)
             label += "-search";
-        if (section != null)
+        // ImGui remembers what was open even across a reload; a new id forgets the old, open-by-default state.
+        label += "-closed";
+        if (Revealing && categories.Any(Outlined))
+            ImGui.SetNextItemOpen(true);
+        // A row with a button on it must let the button take its own clicks.
+        var buttonOn = categories.Contains(EntityCategory.Repair);
+        if (buttonOn)
             headerFlags |= ImGuiTreeNodeFlags.AllowItemOverlap;
         // Say how many are ticked inside, so a closed list shows it. It goes before "###", so the id stays put.
         var ticked = selectedGroups.Count(k => groupedEntities.TryGetValue(k, out var inside) && categories.Contains(inside[0].Category));
         if (ticked > 0)
             label = label.Insert(label.IndexOf("###", StringComparison.Ordinal), $" [{ticked}]");
-        // Pink titles, like the cards in the other Will-o windows.
-        ImGui.PushStyleColor(ImGuiCol.Text, Theme.AccentText);
-        var open = ImGui.CollapsingHeader(label, headerFlags);
-        ImGui.PopStyleColor();
-        if (ImGui.IsItemToggledOpen())
-            log.Information("[Lists] {0} {1} in zone {2}.", label[(label.IndexOf("###", StringComparison.Ordinal) + 3)..], open ? "opened" : "closed", clientState.TerritoryType);
-        if (section != null)
+        // A slim row: no box until the mouse is on it, unless this heading was given its own look.
+        var own = categories.Length > 0 ? config.ListHeadings.GetValueOrDefault(categories[0]) : null;
+        var box = own?.Box;
+        // A list showing 0 is greyed, name and icon.
+        ImGui.PushStyleColor(ImGuiCol.Text, label.Contains(" (0)", StringComparison.Ordinal) ? Theme.Muted : own?.Text ?? Theme.Text);
+        ImGui.PushStyleColor(ImGuiCol.Header, box ?? Vector4.Zero);
+        ImGui.PushStyleColor(ImGuiCol.HeaderHovered, box is { } over ? Vector4.Lerp(over, Vector4.One, 0.1f) with { W = over.W } : Theme.Text with { W = 0.08f });
+        ImGui.PushStyleColor(ImGuiCol.HeaderActive, box is { } held ? Vector4.Lerp(held, Vector4.One, 0.2f) with { W = held.W } : Theme.Text with { W = 0.14f });
+        ImGui.PushStyleVar(ImGuiStyleVar.FrameBorderSize, 0f);
+
+        bool open;
+        var (title, count) = SplitCount(label);
+        using (own == null ? null : Fonts.Push(own.Font != 0 ? own.Font : config.Font, own.Percent))
+        {
+            // Spaces in front of the name, to leave room for the icon.
+            var room = (int)Math.Ceiling(Math.Max((ImGui.GetFontSize() * 1.55f) - (ImGui.GetStyle().FramePadding.X * 2f), 0f)
+                / Math.Max(ImGui.CalcTextSize(" ").X, 1f));
+            // Shortened before it runs under the count at the right end.
+            title = FitRow(title, ImGui.GetContentRegionAvail().X - ImGui.GetFontSize() - (ImGui.GetStyle().FramePadding.X * 2f)
+                - (room * ImGui.CalcTextSize(" ").X) - (count.Length == 0 ? 0f : ImGui.CalcTextSize(count).X + (24f * Dalamud.Interface.Utility.ImGuiHelpers.GlobalScale)));
+            // Nothing inside: no arrow and nothing to open. Its own id, so the list is as you left it when it fills.
+            // Not where the inside is how you fill it, or how you undo the filter that emptied it.
+            // Hunt bills and sightseeing show how many there are to do, lit while there are any; at none they still open.
+            var lit = section is "bills" or "sight" or "societies";
+            var fills = lit || section is "players" or "sets" or "timers" || section?.StartsWith("tab:", StringComparison.Ordinal) == true
+                || (config.ActiveFatesOnly && categories.Contains(EntityCategory.Fate));
+            if (count == "0" && !fills)
+            {
+                Chevrons.Bare(new string(' ', room) + title + "-none", headerFlags);
+                open = false;
+            }
+            else
+            {
+                open = Chevrons.Header(new string(' ', room) + title, headerFlags);
+            }
+
+            // Dragging a row moves it within its group.
+            if (section != null && ImGui.IsItemActive() && ImGui.IsMouseDragging(ImGuiMouseButton.Left, 6f))
+                draggedSection = section;
+            DressRow(RowIcon(section, categories), count, lit && count != "0");
+        }
+
+        ImGui.PopStyleVar();
+        ImGui.PopStyleColor(4);
+        if (ImGui.IsItemToggledOpen() && count != "0")
+            log.Information("[Lists] {0} {1} in zone {2}.", label[(label.IndexOf("###", StringComparison.Ordinal) + 3)..].Replace("-closed", string.Empty), open ? "opened" : "closed", clientState.TerritoryType);
+        if (buttonOn)
             ImGui.SetItemAllowOverlap();
         var headerMin = ImGui.GetItemRectMin();
         var headerMax = ImGui.GetItemRectMax();
-        if (TickedColor(categories) is { } color)
-            TintChevron(first, start, ImGui.GetItemRectSize().Y, color);
+        if (categories.Length > 0 && TickedColor(categories) is { } color)
+            TintChevron(first, start, ImGui.GetItemRectSize().Y,
+                Vector4.Distance(color, own?.Text ?? Theme.Text) < 0.35f ? Theme.AccentText : color);
 
         // Right-click: tick or untick everything in the list; top-level lists can also be moved or hidden.
+        MenuDock.Next();
         if (ImGui.BeginPopupContextItem($"##menu{label[(label.IndexOf("###", StringComparison.Ordinal) + 3)..]}"))
         {
+            using var plain = Fonts.Plain();
             // What the list shows: a search narrows it, so only the matches are ticked or unticked.
             var shown = groupedEntities.Values
                 .Where(g => categories.Contains(g[0].Category))
                 .Where(g => searchText.Length == 0 || Matches(g, searchText))
                 .Where(g => filters.GetValueOrDefault(g[0].Category, string.Empty) is var own && (own.Length == 0 || Matches(g, own)))
-                .Where(g => !g[0].Doubtful)
+                .Where(g => !g[0].Doubtful && !RankHidden(g) && !KindHidden(g))
                 .Select(g => g[0].GroupKey)
                 .ToList();
-            if (ImGui.MenuItem("Select all"))
+            MenuTitle(SplitCount(label[..label.IndexOf("###", StringComparison.Ordinal)]).Title);
+            headerMenu?.Invoke();
+            if (!Manual && categories.Length == 1 && categories[0] == EntityCategory.AetherCurrent)
             {
-                selectedGroups.UnionWith(shown);
-                log.Information("[Lists] Selected {0} entries.", shown.Count);
-            }
-
-            if (ImGui.MenuItem("Unselect all"))
-            {
-                selectedGroups.ExceptWith(shown);
-                log.Information("[Lists] Unselected {0} entries.", shown.Count);
-            }
-
-            if (categories.Length == 1 && categories[0] == EntityCategory.AetherCurrent)
-            {
+                MenuPart("Do");
                 var missing = Attune.Available(groupedEntities.Values.SelectMany(g => g)
                     .Where(e => e.Category == EntityCategory.AetherCurrent));
-                if (ImGui.MenuItem($"Attune to all available ({missing.Count})", string.Empty, false, missing.Count > 0))
+                if (MenuRow(FontAwesomeIcon.Play, $"Attune to all available ({missing.Count})", missing.Count > 0))
                 {
+                    stoppedHere = true;
                     StopAll();
                     navStatus = string.Empty;
                     attune.Start(missing);
                 }
             }
 
+            if (categories.Length > 0)
+            {
+                MenuPart("Organise");
+                if (MenuRow(FontAwesomeIcon.CheckSquare, "Select all"))
+                {
+                    selectedGroups.UnionWith(shown);
+                    log.Information("[Lists] Selected {0} entries.", shown.Count);
+                }
+
+                if (MenuRow(FontAwesomeIcon.Square, "Unselect all"))
+                {
+                    selectedGroups.ExceptWith(shown);
+                    log.Information("[Lists] Unselected {0} entries.", shown.Count);
+                }
+            }
+
+            if (categories.Length > 0 || section != null)
+                MenuPart("Appearance");
+            if (categories.Length > 0)
+            {
+                DrawCategoryStyle(label, categories);
+                DrawSortMenu(categories);
+            }
+
             if (section != null)
             {
-                ImGui.Separator();
-                if (ImGui.BeginMenu("Move"))
+                if (MenuSub(FontAwesomeIcon.ArrowsAlt, "Move"))
                 {
                     // Selectables that leave the menu open, so a category can be stepped several places.
                     void Step(string name, int by)
@@ -2722,41 +4149,317 @@ public sealed partial class MapSidebarWindow
 
                     Step("Move up", -1);
                     Step("Move down", 1);
-                    Step("Move to top", -DefaultOrder.Length);
-                    Step("Move to bottom", DefaultOrder.Length);
+                    Step("Move to top", -100);
+                    Step("Move to bottom", 100);
                     ImGui.EndMenu();
                 }
 
                 ImGui.Separator();
+                headerDanger?.Invoke();
                 // Settings has the checkboxes that bring it back.
-                if (ImGui.MenuItem("Hide this category"))
+                if (MenuRow(FontAwesomeIcon.EyeSlash, "Hide this category", danger: true))
                 {
                     config.HiddenLists.Add(section);
                     saveConfig();
                 }
             }
 
+            plain?.Dispose();
             ImGui.EndPopup();
         }
 
         if (section != null)
         {
             headerSpans[section] = (headerMin.Y, headerMax.Y);
-            var after = ImGui.GetCursorScreenPos();
-            var size = headerMax.Y - headerMin.Y;
-            ImGui.SetCursorScreenPos(new Vector2(headerMax.X - size, headerMin.Y));
-            var clicked = Theme.IconCircle($"##reorder{section}", FontAwesomeIcon.Sort, Theme.Muted, size);
-            if (ImGui.IsItemActive() && ImGui.IsMouseDragging(ImGuiMouseButton.Left, 4f))
-                draggedSection = section;
-            // A drag that ends on the button is not a click.
-            else if (clicked && draggedSection != section)
-                ImGui.OpenPopup($"##order{section}");
-            if (ImGui.IsItemHovered())
-                ImGui.SetTooltip("Drag to reorder, click for more");
-            ImGui.SetCursorScreenPos(after);
         }
 
         return open;
+    }
+
+    // "Edit colour / icon" for everything in a category. Entries given their own keep it.
+    private void DrawCategoryStyle(string label, EntityCategory[] categories)
+    {
+        if (!MenuSub(FontAwesomeIcon.Palette, "Appearance"))
+            return;
+
+        var title = label.Split(" (")[0];
+        // Says what's about to be changed.
+        ImGui.TextColored(Theme.AccentText, $"Category: {title}");
+        ImGui.Separator();
+
+        void SetIcon(string? icon)
+        {
+            foreach (var category in categories)
+            {
+                if (icon == null)
+                    config.ListIcons.Remove(category);
+                else
+                    config.ListIcons[category] = icon;
+            }
+
+            saveConfig();
+            log.Information("[Lists] {0}: category icon {1}.", title, icon ?? "back to default");
+        }
+
+        var size = ListSizeOf(categories[0]);
+        var iconSize = size.X;
+        var nameSize = size.Y;
+        var resized = false;
+        var bar = 150f * Dalamud.Interface.Utility.ImGuiHelpers.GlobalScale;
+        var tab = TabRow("category", "Heading", "Entries", "Colour");
+        if (tab == 0)
+        {
+            DrawHeadingStyle(categories[0]);
+        }
+
+        if (tab == 1)
+        {
+            if (ImGui.MenuItem("Choose icon..."))
+                Icons.PickFor(title, SetIcon, true);
+            if (ImGui.MenuItem("Dot instead of an icon"))
+                SetIcon("dot");
+            resized |= SliderAndBox("Icon size", ref iconSize, 0.5f, 3f, UsualIconSize(categories[0]));
+            resized |= SliderAndBox("Name size", ref nameSize, 0.5f, 3f, 1f);
+            var face = config.ListFonts.GetValueOrDefault(categories[0]);
+            ImGui.SetNextItemWidth(bar);
+            if (Fonts.Combo("Font##categoryfont", ref face, "Same as Lantern"))
+            {
+                foreach (var category in categories)
+                    config.ListFonts[category] = face;
+                saveConfig();
+            }
+
+            if (ImGui.MenuItem("Back to default entries"))
+            {
+                foreach (var category in categories)
+                {
+                    config.ListColors.Remove(category);
+                    config.ListSizes.Remove(category);
+                    config.ListFonts.Remove(category);
+                }
+
+                SetIcon(null);
+                (iconSize, nameSize, resized) = (UsualIconSize(categories[0]), 1f, false);
+                colorsChanged = true;
+            }
+        }
+
+        if (tab == 2)
+        {
+            var color = ColorFor(categories[0]);
+            ImGui.SetNextItemWidth(220f * Dalamud.Interface.Utility.ImGuiHelpers.GlobalScale);
+            if (ImGui.ColorPicker4("##categorycolour", ref color, ImGuiColorEditFlags.NoOptions | ImGuiColorEditFlags.NoLabel))
+            {
+                foreach (var category in categories)
+                    config.ListColors[category] = color;
+                colorsChanged = true;
+            }
+
+            if (ImGui.MenuItem("Reset colour"))
+            {
+                foreach (var category in categories)
+                    config.ListColors.Remove(category);
+                colorsChanged = true;
+            }
+
+            }
+
+        if (resized)
+        {
+            foreach (var category in categories)
+                config.ListSizes[category] = new Vector2(iconSize, nameSize);
+            colorsChanged = true;
+        }
+
+        ImGui.EndMenu();
+    }
+
+    // The title bar of one list: its words, its box, their size and font.
+    private void DrawHeadingStyle(EntityCategory category)
+    {
+        var heading = config.ListHeadings.GetValueOrDefault(category) ?? new HeadingStyle();
+        var changed = false;
+        var text = heading.Text ?? Theme.AccentText;
+        if (ImGui.ColorEdit4("Text colour##heading", ref text, ImGuiColorEditFlags.NoInputs))
+            (heading.Text, changed) = (text, true);
+        if (Sliders.Reset("headingtext"))
+            (heading.Text, changed) = (null, true);
+
+        var box = heading.Box ?? ImGui.GetStyle().Colors[(int)ImGuiCol.Header];
+        if (ImGui.ColorEdit4("Box colour##heading", ref box, ImGuiColorEditFlags.NoInputs | ImGuiColorEditFlags.AlphaBar))
+            (heading.Box, changed) = (box, true);
+        if (Sliders.Reset("headingbox"))
+            (heading.Box, changed) = (null, true);
+
+        var usual = Plugin.PluginInterface.UiBuilder.DefaultFontSpec.SizePx;
+        var pixels = (int)Math.Round(usual * heading.Percent / 100f);
+        ImGui.SetNextItemWidth(150f * Dalamud.Interface.Utility.ImGuiHelpers.GlobalScale);
+        if (ImGui.InputInt("Text size (px)##heading", ref pixels, 1, 4, default, ImGuiInputTextFlags.EnterReturnsTrue))
+            (heading.Percent, changed) = ((int)Math.Round(Math.Clamp(pixels, 10, 32) * 100f / usual), true);
+        if (Sliders.Reset("headingsize"))
+            (heading.Percent, changed) = (100, true);
+
+        var face = heading.Font;
+        ImGui.SetNextItemWidth(150f * Dalamud.Interface.Utility.ImGuiHelpers.GlobalScale);
+        if (Fonts.Combo("Font##heading", ref face, "Same as Lantern"))
+            (heading.Font, changed) = (face, true);
+
+        if (changed)
+        {
+            config.ListHeadings[category] = heading;
+            colorsChanged = true;
+        }
+
+        if (ImGui.MenuItem("Back to the usual heading"))
+        {
+            config.ListHeadings.Remove(category);
+            saveConfig();
+        }
+    }
+
+    private List<List<MapEntity>> Sorted(EntityCategory category, IEnumerable<List<MapEntity>> groups)
+    {
+        var sort = config.ListSort.GetValueOrDefault(category, string.Empty);
+        // What the list did before there was a choice: running FATEs first, then by level.
+        return sort switch
+        {
+            "name" => groups.OrderBy(g => g[0].Name).ToList(),
+            "level" => groups.OrderBy(SortLevel).ThenBy(g => g[0].Name).ToList(),
+            "time" => groups.OrderBy(SortTime).ThenBy(g => g[0].Name).ToList(),
+            "rank" => groups.OrderBy(g => RankPlace(g[0].Rank)).ThenBy(SortLevel).ThenBy(g => g[0].Name).ToList(),
+            "rankdown" => groups.OrderByDescending(g => RankPlace(g[0].Rank)).ThenBy(SortLevel).ThenBy(g => g[0].Name).ToList(),
+            _ => groups.OrderByDescending(g => g[0].Active)
+                .ThenBy(g => g.Where(e => e.Level > 0).Select(e => e.Level).DefaultIfEmpty(0).Min())
+                .ThenBy(g => g[0].Name)
+                .ToList(),
+        };
+    }
+
+    private Dalamud.Game.ClientState.Fates.IFate? LiveFate(List<MapEntity> group) =>
+        fateTable.FirstOrDefault(f => f.FateId == group[0].DataId);
+
+    private static int RankPlace(string rank) => rank switch { "B" => 0, "A" => 1, "S" => 2, _ => 3 };
+
+    // Hunt marks of a rank you've switched off aren't listed.
+    private bool RankHidden(List<MapEntity> group) =>
+        group[0].Category == EntityCategory.HuntMark && config.HiddenRanks.Contains(group[0].Rank);
+
+    private void DrawRankToggles()
+    {
+        var ranks = new[] { "B", "A", "S" };
+        var showing = string.Join(", ", ranks.Where(r => !config.HiddenRanks.Contains(r)));
+        ImGui.SetNextItemWidth(Math.Min(ImGui.GetContentRegionAvail().X, 160f * Dalamud.Interface.Utility.ImGuiHelpers.GlobalScale));
+        if (!Chevrons.BeginCombo("##rankshown", showing.Length > 0 ? $"Ranks: {showing}" : "No ranks shown"))
+            return;
+
+        foreach (var rank in ranks)
+        {
+            var shown = !config.HiddenRanks.Contains(rank);
+            if (!ImGui.Checkbox($"Rank {rank}##rankshown", ref shown))
+                continue;
+
+            if (shown)
+            {
+                config.HiddenRanks.Remove(rank);
+            }
+            else
+            {
+                config.HiddenRanks.Add(rank);
+                // Hidden ones come off the map too.
+                selectedGroups.RemoveWhere(k => groupedEntities.TryGetValue(k, out var group)
+                    && group[0].Category == EntityCategory.HuntMark && group[0].Rank == rank);
+            }
+
+            saveConfig();
+            log.Information("[Lists] Rank {0} hunt marks {1}.", rank, shown ? "shown" : "hidden");
+        }
+
+        ImGui.EndCombo();
+    }
+
+    private int SortLevel(List<MapEntity> group)
+    {
+        if (group[0].Category == EntityCategory.Fate)
+            return LiveFate(group)?.Level ?? int.MaxValue;
+
+        if (group[0].Category is EntityCategory.Mining or EntityCategory.Botany or EntityCategory.Fishing)
+        {
+            var levels = ItemsAt(group).Select(i => int.TryParse(new string(LevelTag(i).Where(char.IsDigit).ToArray()), out var n) ? n : 0)
+                .Where(n => n > 0).ToList();
+            return levels.Count > 0 ? levels.Min() : int.MaxValue;
+        }
+
+        return group.Where(e => e.Level > 0).Select(e => e.Level).DefaultIfEmpty(int.MaxValue).Min();
+    }
+
+    // Least time left first; ones still waiting to be started have no clock, so they go last.
+    private long SortTime(List<MapEntity> group) => LiveFate(group) is { TimeRemaining: > 0 } fate
+        && fate.State == Dalamud.Game.ClientState.Fates.FateState.Running ? fate.TimeRemaining : long.MaxValue;
+
+    private void DrawSortMenu(EntityCategory[] categories)
+    {
+        if (!MenuSub(FontAwesomeIcon.Sort, "Sort by"))
+            return;
+
+        var current = config.ListSort.GetValueOrDefault(categories[0], string.Empty);
+        var fates = categories.Contains(EntityCategory.Fate);
+        var levelled = categories.Any(c => c is EntityCategory.Monster or EntityCategory.HuntMark or EntityCategory.Fate
+            or EntityCategory.Mining or EntityCategory.Botany or EntityCategory.Fishing);
+        var hunts = categories.Contains(EntityCategory.HuntMark);
+        foreach (var (name, value) in new[] { ("Usual order", string.Empty), ("Name", "name"), ("Level", "level"), ("Time remaining", "time"),
+            ("Rank: B, A, S", "rank"), ("Rank: S, A, B", "rankdown") })
+        {
+            if (value.StartsWith("rank", StringComparison.Ordinal) && !hunts)
+                continue;
+
+            if ((value == "level" && !levelled) || (value == "time" && !fates) || !ImGui.MenuItem(name, string.Empty, current == value))
+                continue;
+
+            foreach (var category in categories)
+            {
+                if (value.Length == 0)
+                    config.ListSort.Remove(category);
+                else
+                    config.ListSort[category] = value;
+            }
+
+            saveConfig();
+            log.Information("[Lists] {0} sorted by {1}.", categories[0], name);
+        }
+
+        ImGui.EndMenu();
+    }
+
+    // What kind of FATE it is, going by its map icon, and how long it has left.
+    private void DrawFateTooltip(List<MapEntity> group)
+    {
+        if (LiveFate(group) is not { } fate)
+            return;
+
+        var kind = fate.MapIconId switch
+        {
+            60501 => "Kill enemies",
+            60502 => "Boss",
+            60503 => "Collect and hand in",
+            60504 => "Defend",
+            60505 => "Escort",
+            _ => "Special",
+        };
+        ImGui.BeginTooltip();
+        ImGui.TextColored(Theme.AccentText, $"{kind} FATE \u00b7 level {fate.Level}");
+        if (fate.State == Dalamud.Game.ClientState.Fates.FateState.Preparing)
+            ImGui.TextUnformatted("Waiting to be started: talk to its NPC");
+        else
+            ImGui.TextUnformatted($"{Clock(TimeSpan.FromSeconds(Math.Max(fate.TimeRemaining, 0)))} left \u00b7 {fate.Progress}% done");
+        var objective = fate.Objective.TextValue;
+        if (objective.Length > 0)
+        {
+            ImGui.PushTextWrapPos(ImGui.GetFontSize() * 22f);
+            ImGui.TextColored(Theme.Muted, objective);
+            ImGui.PopTextWrapPos();
+        }
+
+        ImGui.EndTooltip();
     }
 
     // Recolours the chevron ImGui already drew: the text-coloured vertices in the square at the left of a
@@ -2769,58 +4472,13 @@ public sealed partial class MapSidebarWindow
         var to = ImGui.GetColorU32(color) & Rgb;
         var right = corner.X + ImGui.GetStyle().FramePadding.X + ImGui.GetFontSize() + 1f;
 
-        // Where the chevron really is, so the border can be centred on it.
-        var min = new Vector2(float.MaxValue);
-        var max = new Vector2(float.MinValue);
-
         for (var i = firstVertex; i < draw.VtxBuffer.Size; i++)
         {
             ref var vertex = ref draw.VtxBuffer.Ref(i);
             if ((vertex.Col & Rgb) == from
                 && vertex.Pos.X >= corner.X - 1f && vertex.Pos.X <= right
                 && vertex.Pos.Y >= corner.Y - 1f && vertex.Pos.Y <= corner.Y + height + 1f)
-            {
                 vertex.Col = (vertex.Col & ~Rgb) | to;
-                min = Vector2.Min(min, vertex.Pos);
-                max = Vector2.Max(max, vertex.Pos);
-            }
-        }
-
-        if (min.X <= max.X)
-            RainbowOutline(min, max);
-    }
-
-    // A triangle just outside the chevron, whose colours travel around it. min/max are the chevron's bounds.
-    private static void RainbowOutline(Vector2 min, Vector2 max)
-    {
-        var middle = (min + max) / 2f;
-        var size = max - min;
-        // Pointing down (open) is wider than tall; pointing right (closed) is taller than wide.
-        var (a, b, c) = size.X > size.Y
-            ? (min, new Vector2(max.X, min.Y), new Vector2(middle.X, max.Y))
-            : (min, new Vector2(max.X, middle.Y), new Vector2(min.X, max.Y));
-
-        // Grow the triangle about its centre so every side sits the same small gap outside the chevron.
-        var scale = Dalamud.Interface.Utility.ImGuiHelpers.GlobalScale;
-        var centre = (a + b + c) / 3f;
-        var side = b - a;
-        var toEdge = MathF.Abs(side.X * (centre.Y - a.Y) - side.Y * (centre.X - a.X)) / side.Length();
-        var grow = (toEdge + 2.5f * scale) / toEdge;
-        var corners = new[] { centre + (a - centre) * grow, centre + (b - centre) * grow, centre + (c - centre) * grow };
-
-        const int Steps = 10;
-        var draw = ImGui.GetWindowDrawList();
-        var turn = (float)(ImGui.GetTime() * 0.5 % 1.0);
-        for (var edge = 0; edge < 3; edge++)
-        {
-            var from = corners[edge];
-            var to = corners[(edge + 1) % 3];
-            for (var i = 0; i < Steps; i++)
-            {
-                var hue = ((edge * Steps + i) / (3f * Steps) - turn + 1f) % 1f;
-                draw.AddLine(Vector2.Lerp(from, to, i / (float)Steps), Vector2.Lerp(from, to, (i + 1) / (float)Steps),
-                    ImGui.GetColorU32(Theme.Hsv(hue, 0.6f, 1f)), 1.6f * scale);
-            }
         }
     }
 
@@ -2829,18 +4487,24 @@ public sealed partial class MapSidebarWindow
     /// </summary>
     private void DrawCategory(EntityCategory category, string? section = null)
     {
-        var groups = groupedEntities.Values
+        var groups = Sorted(category, groupedEntities.Values
             .Where(g => g[0].Category == category)
-            .Where(g => searchText.Length == 0 || Matches(g, searchText))
-            .OrderByDescending(g => g[0].Active)
-            .ThenBy(g => g.Where(e => e.Level > 0).Select(e => e.Level).DefaultIfEmpty(0).Min())
-            .ThenBy(g => g[0].Name)
-            .ToList();
+            .Where(g => searchText.Length == 0 || Matches(g, searchText)));
 
-        if (!Header($"{CategoryLabel(category)} ({groups.Count})###{category}", section, category))
+        var row = ImGui.GetCursorScreenPos();
+        var rowRight = row.X + ImGui.GetContentRegionAvail().X;
+        // The Repairs row leaves out its count, to make room for its button.
+        var count = category == EntityCategory.Repair ? string.Empty : $" ({groups.Count})";
+        var shownOpen = Header($"{CategoryLabel(category)}{count}###{category}", section, category);
+        if (category == EntityCategory.Repair && groups.Count > 0)
+            DrawRepairButton(row.Y, rowRight);
+        if (!shownOpen)
             return;
 
-        groups = FilterList(category, groups);
+        // Hunt marks are few enough to do without a search of their own.
+        if (category != EntityCategory.HuntMark)
+            groups = FilterList(category, groups);
+        groups = groups.Where(g => !RankHidden(g) && !KindHidden(g)).ToList();
 
         if (category == EntityCategory.Fate)
         {
@@ -2854,25 +4518,29 @@ public sealed partial class MapSidebarWindow
         }
 
         // With some aether currents already attuned, only the missing ones are worth ticking.
-        var missingOnly = category == EntityCategory.AetherCurrent && groups.Any(g => Attuned(g[0].DataId));
-        if (Theme.SmallButton($"{(missingOnly ? "Unattuned" : "All")}##{category}"))
+        var missingOnly = category == EntityCategory.AetherCurrent && groups.Any(g => Attuned(g[0]));
+        // One box for ticking: it shows how many are, and offers all or none.
+        var chosenCount = groups.Count(g => selectedGroups.Contains(g[0].GroupKey));
+        ImGui.SetNextItemWidth(Math.Min(ImGui.GetContentRegionAvail().X, 160f * Dalamud.Interface.Utility.ImGuiHelpers.GlobalScale));
+        if (Chevrons.BeginCombo($"##tick{category}", $"{chosenCount} selected"))
         {
-            // Doubtful ones are only ticked one at a time.
-            foreach (var group in groups.Where(g => !g[0].Doubtful && !(missingOnly && Attuned(g[0].DataId))))
-                selectedGroups.Add(group[0].GroupKey);
-            log.Information("Selected all {0} {1}.", groups.Count, CategoryLabel(category));
-        }
+            if (ImGui.Selectable(missingOnly ? "Select all unattuned" : "Select all"))
+            {
+                // Doubtful ones are only ticked one at a time.
+                foreach (var group in groups.Where(g => !g[0].Doubtful && !(missingOnly && Attuned(g[0]))))
+                    selectedGroups.Add(group[0].GroupKey);
+                log.Information("Selected all {0} {1}.", groups.Count, CategoryLabel(category));
+            }
 
-        ImGui.SameLine();
-        if (Theme.SmallButton($"None##{category}"))
-        {
-            foreach (var group in groups)
-                selectedGroups.Remove(group[0].GroupKey);
-            log.Information("Cleared {0}.", CategoryLabel(category));
-        }
+            if (ImGui.Selectable("Select none"))
+            {
+                foreach (var group in groups)
+                    selectedGroups.Remove(group[0].GroupKey);
+                log.Information("Cleared {0}.", CategoryLabel(category));
+            }
 
-        ImGui.SameLine();
-        ImGui.TextDisabled($"{groups.Count(g => selectedGroups.Contains(g[0].GroupKey))} selected");
+            ImGui.EndCombo();
+        }
 
         // Colour swatch: click to pick; right-click to go back to the default.
         ImGui.SameLine();
@@ -2885,6 +4553,11 @@ public sealed partial class MapSidebarWindow
 
         if (resetList && config.ListColors.Remove(category))
             colorsChanged = true;
+
+        if (category == EntityCategory.HuntMark)
+            DrawRankToggles();
+        if (category == EntityCategory.Fate)
+            DrawFateKindFilter();
 
         if (category == EntityCategory.Monster)
         {
@@ -2903,8 +4576,10 @@ public sealed partial class MapSidebarWindow
         // While searching, a separate id so it opens to show results.
         if (searchText.Length > 0)
             flags = ImGuiTreeNodeFlags.DefaultOpen;
+        if (Revealing && groups.Any(g => outlined.Contains(g[0].GroupKey)))
+            ImGui.SetNextItemOpen(true);
         ImGui.PushStyleColor(ImGuiCol.Text, Theme.AccentText);
-        var open = ImGui.TreeNodeEx($"{name} ({groups.Count})###tier{name}{(searchText.Length > 0 ? "-search" : string.Empty)}", flags);
+        var open = Chevrons.Tree($"{name} ({groups.Count})###tier{name}{(searchText.Length > 0 ? "-search" : string.Empty)}", flags);
         ImGui.PopStyleColor();
         if (!open)
             return;
@@ -2919,6 +4594,7 @@ public sealed partial class MapSidebarWindow
     private void DrawEntry(List<MapEntity> group)
     {
             var category = group[0].Category;
+            using var listFont = Fonts.Push(config.ListFonts.GetValueOrDefault(category));
             var key = group[0].GroupKey;
             var selected = selectedGroups.Contains(key);
             var gatherable = category is EntityCategory.Mining or EntityCategory.Botany or EntityCategory.Fishing;
@@ -2937,7 +4613,7 @@ public sealed partial class MapSidebarWindow
             var iconColor = ColorFor(group[0]);
             // Mostly grey while it is dead.
             var down = seen.IsDown(group);
-            var countdown = down && config.ShowRespawnRing ? $"{seen.RespawnsIn(group):m\\:ss}  " : string.Empty;
+            var countdown = down && config.ShowRespawnRing && seen.RespawnsIn(group) is var back && back > TimeSpan.Zero ? $"{back:m\\:ss}  " : string.Empty;
             if (down)
                 nameColor = Vector4.Lerp(nameColor, new Vector4(0.5f, 0.5f, 0.5f, nameColor.W), 0.8f);
             // A chosen icon sits between the box and the name, with spaces in the label making room for it.
@@ -2947,6 +4623,30 @@ public sealed partial class MapSidebarWindow
                 : new string(' ', (int)MathF.Ceiling(((half * 2f) + (10f * Dalamud.Interface.Utility.ImGuiHelpers.GlobalScale)) / ImGui.CalcTextSize(" ").X));
             using (Dalamud.Interface.Utility.Raii.ImRaii.PushColor(ImGuiCol.Text, nameColor))
                 clicked = ImGui.Checkbox($"{room}{countdown}{EntryLabel(group)}###{key}", ref selected);
+
+            if (category == EntityCategory.Fate && ImGui.IsItemHovered())
+                DrawFateTooltip(group);
+            // An aetheryte or shard is ringed on the map while it's pointed at.
+            if (ImGui.IsItemHovered())
+            {
+                if (group[0].Crystal)
+                    overlay.Highlight = group[0].World;
+                else
+                    overlay.Pointed.AddRange(group.Where(e => e.HasPosition).Select(e => e.World));
+            }
+
+            if (outlined.Contains(key))
+            {
+                var scale = Dalamud.Interface.Utility.ImGuiHelpers.GlobalScale;
+                var from = ImGui.GetItemRectMin() - new Vector2(2f * scale, 1f * scale);
+                var to = new Vector2(ImGui.GetWindowPos().X + ImGui.GetWindowContentRegionMax().X, ImGui.GetItemRectMax().Y + (1f * scale));
+                ImGui.GetWindowDrawList().AddRect(from, to, ImGui.GetColorU32(Theme.BrandPink), 4f * scale, ImDrawFlags.None, 2f * scale);
+                if (scrollToOutlined)
+                {
+                    scrollToOutlined = false;
+                    ImGui.SetScrollHereY(0.3f);
+                }
+            }
 
             if (icon.Length > 0)
             {
@@ -2965,10 +4665,44 @@ public sealed partial class MapSidebarWindow
                     selectedGroups.Remove(key);
 
                 log.Information("{0} '{1}' {2}.", category, group[0].Name, selected ? "marked" : "unmarked");
+
+                // Ticking a boss FATE goes to do it, or what leads to it; unticking calls that off.
+                if (category == EntityCategory.Fate && SpecialFates.Named(group[0].Name) is { } boss)
+                {
+                    if (selected)
+                        StartMarkFates(boss.Plan);
+                    else if (Fates.Active && Fates.Plan == boss.Plan)
+                    {
+                        stoppedHere = true;
+                        StopAll();
+                    }
+                }
+
+                if (category == EntityCategory.HuntMark && group[0].Rank == "S")
+                {
+                    if (selected)
+                        DoMark(key, group);
+                    else if (markJob == key)
+                    {
+                        markJob = null;
+                        stoppedHere = true;
+                        StopAll();
+                    }
+                }
             }
 
+            if (category == EntityCategory.Fate && SpecialFates.Named(group[0].Name) is { } about && ImGui.IsItemHovered() && LiveFate(group) == null)
+                ImGui.SetTooltip($"Boss FATE, not up. {about.Plan.Condition}.\nTick it to go.");
+
+            // An S rank says what brings it out, whether or not it's ticked.
+            if (category == EntityCategory.HuntMark && ImGui.IsItemHovered() && SpecialStatus(group) is { } rank
+                && SpecialMarks.For(group[0].DataId, dataManager) is { } needs)
+                ImGui.SetTooltip($"{MarkLine(group[0].DataId, needs)}.\n{rank.Text}");
+
+            MenuDock.Next();
             if (ImGui.BeginPopupContextItem($"##ctx{key}"))
             {
+                using var plain = Fonts.Plain();
                 if (!config.HasRightClicked)
                 {
                     config.HasRightClicked = true;
@@ -2977,32 +4711,102 @@ public sealed partial class MapSidebarWindow
 
                 // With several ticked, and this one among them, the actions cover all of them.
                 var several = selectedGroups.Contains(key) && selectedGroups.Count(groupedEntities.ContainsKey) > 1;
-                DrawFavouriteItem(several ? selectedGroups.Where(groupedEntities.ContainsKey).ToList() : new List<string> { key });
+                var picked = several ? selectedGroups.Where(groupedEntities.ContainsKey).ToList() : new List<string> { key };
 
-                if (ImGui.MenuItem("Move to"))
-                    MoveTo(group);
-                if (several)
-                    DrawSelectedMenu(category);
-                else if (category == EntityCategory.Monster && ImGui.MenuItem("Farm"))
-                    StartFarm(group);
-                if (ImGui.MenuItem("Stop moving"))
-                    StopAll();
-                // Only the entry that was right-clicked, whatever else is ticked.
-                if (ImGui.MenuItem("Edit Icon"))
-                    Icons.Pick(new List<string> { key }, config.EntryIcons.GetValueOrDefault(key, string.Empty));
-
-                // Like Edit Icon, only for the entry that was right-clicked.
-                if (ImGui.MenuItem("Only show icon", string.Empty, config.IconOnly.Contains(key)))
+                MenuTitle($"{NameKind(category).Replace(" name", string.Empty)}: {group[0].Name}");
+                if (!Manual || MayWalk(category))
                 {
-                    if (!config.IconOnly.Remove(key))
-                        config.IconOnly.Add(key);
-                    saveConfig();
-                    log.Information("[Lists] {0}: name on the map {1}.", key, config.IconOnly.Contains(key) ? "hidden" : "shown");
+                    MenuPart("Do");
+                    if (MenuRow(FontAwesomeIcon.Walking, "Move to"))
+                        MoveTo(group);
+                    if (Manual)
+                    {
+                        // Walking is all there is without automation.
+                    }
+                    else if (several)
+                        DrawSelectedMenu(category);
+                    else if (category == EntityCategory.Monster && MenuRow(FontAwesomeIcon.Crosshairs, "Farm"))
+                        StartFarm(group);
+                    else if (category == EntityCategory.HuntMark && MarkFates.For(group[0].DataId, dataManager) is { } wanted && MenuRow(FontAwesomeIcon.Play, "Farm its FATEs"))
+                        StartMarkFates(wanted);
+                    else if (category == EntityCategory.Fate && MenuRow(FontAwesomeIcon.Play, "Do this FATE"))
+                        StartFate(group);
                 }
 
-                if (ImGui.MenuItem("More info"))
+                if (category == EntityCategory.Fate && MenuRow(FontAwesomeIcon.Forward, "Skip when chaining", selected: config.SkipFateNames.Contains(group[0].Name)))
+                {
+                    if (!config.SkipFateNames.Remove(group[0].Name))
+                        config.SkipFateNames.Add(group[0].Name);
+                    saveConfig();
+                }
+
+                MenuPart("Organise");
+                DrawFavouriteItem(picked);
+                DrawTabMenu(picked);
+
+                MenuPart("Appearance");
+                // Only the entry that was right-clicked, whatever else is ticked.
+                if (MenuSub(FontAwesomeIcon.Palette, "Appearance"))
+                {
+                    MenuTitle($"Entry: {group[0].Name}");
+                    if (ImGui.MenuItem("Icon, colour and size..."))
+                        Icons.Pick(new List<string> { key }, config.EntryIcons.GetValueOrDefault(key, string.Empty));
+
+                    if (ImGui.MenuItem("Only show icon", string.Empty, config.IconOnly.Contains(key)))
+                    {
+                        if (!config.IconOnly.Remove(key))
+                            config.IconOnly.Add(key);
+                        saveConfig();
+                        log.Information("[Lists] {0}: name on the map {1}.", key, config.IconOnly.Contains(key) ? "hidden" : "shown");
+                    }
+
+                    ImGui.EndMenu();
+                }
+
+                if (MenuRow(FontAwesomeIcon.InfoCircle, "More info"))
                     infoKey = key;
+                ImGui.Separator();
+                if (MenuRow(FontAwesomeIcon.Stop, "Stop moving", danger: true))
+                {
+                    stoppedHere = true;
+                    StopAll();
+                }
+                plain?.Dispose();
                 ImGui.EndPopup();
+            }
+
+            if (SpecialStatus(group) is { } status)
+            {
+                // Not up: a globe on the same line opens Faloop to check.
+                if (!status.Up)
+                {
+                    ImGui.SameLine();
+                    var side = ImGui.GetFrameHeight();
+                    ImGui.SetCursorPosX(Math.Min(ImGui.GetCursorPosX(), ImGui.GetWindowContentRegionMax().X - side));
+                    if (Theme.AccentIcon($"##faloop{key}", FontAwesomeIcon.Globe, Theme.Muted, Theme.AccentText, side))
+                        Dalamud.Utility.Util.OpenLink("https://faloop.app/");
+                    if (ImGui.IsItemHovered())
+                    {
+                        // Where to look once the page is open.
+                        var world = objectTable.LocalPlayer?.CurrentWorld.ValueNullable?.Name.ExtractText() ?? "your world";
+                        var tab = category == EntityCategory.Fate ? "FATEs" : "S-Ranks";
+                        ImGui.SetTooltip($"Faloop: open the {tab} tab and pick {world}.\n{status.Text}");
+                    }
+                }
+
+                ImGui.Indent();
+                if (status.Up)
+                    Theme.Wrapped(status.Text, Theme.Pink);
+
+                if (category == EntityCategory.HuntMark && selectedGroups.Contains(key) && SpecialMarks.For(group[0].DataId, dataManager) is { } mark)
+                {
+                    Theme.Wrapped($"{MarkLine(group[0].DataId, mark)}.", Theme.AccentText);
+                    if (!Manual && (mark.Work != SpecialMarks.Work.None || MarkFates.For(group[0].DataId, dataManager) != null)
+                        && Theme.SmallButton($"Do that##{key}"))
+                        DoMark(key, group);
+                }
+
+                ImGui.Unindent();
             }
 
             if (gatherable && openNodes.Contains(key))
@@ -3022,6 +4826,7 @@ public sealed partial class MapSidebarWindow
             _ => "Search...",
         };
         ImGui.InputTextWithHint($"##filter{category}", hint, ref name, 128);
+        Theme.ClearBox(ref name);
 
         filters[category] = name;
         return groups
@@ -3049,7 +4854,7 @@ public sealed partial class MapSidebarWindow
         var found = new List<(string, string)>();
         switch (category)
         {
-            case EntityCategory.Npc or EntityCategory.Vendor or EntityCategory.CardPlayer:
+            case EntityCategory.Npc or EntityCategory.Vendor or EntityCategory.Repair or EntityCategory.CardPlayer:
                 questsByGiver ??= dataManager.GetExcelSheet<Lumina.Excel.Sheets.Quest>()
                     .Select(q => (Giver: q.IssuerStart.RowId, Name: q.Name.ExtractText()))
                     .Where(q => q.Giver != 0 && q.Name.Length > 0)
@@ -3108,6 +4913,37 @@ public sealed partial class MapSidebarWindow
         return suggestions;
     }
 
+    // What a picked suggestion points at: its lists open once and the entries get a border until the search changes.
+    private string? picked;
+    private readonly HashSet<string> outlined = new();
+    private int revealUntil;
+    private bool scrollToOutlined;
+
+    private bool Revealing => ImGui.GetFrameCount() <= revealUntil;
+
+    private void Pick(string term)
+    {
+        searchText = picked = term;
+        outlined.Clear();
+        foreach (var group in groupedEntities.Values)
+        {
+            if (!group[0].Name.Equals(term, StringComparison.OrdinalIgnoreCase)
+                && !Terms(group).Any(t => t.Term.Equals(term, StringComparison.OrdinalIgnoreCase)))
+                continue;
+
+            outlined.Add(group[0].GroupKey);
+            // A spot's items are shown too, so the one searched for can be seen.
+            if (group[0].Category is EntityCategory.Mining or EntityCategory.Botany or EntityCategory.Fishing)
+                openNodes.Add(group[0].GroupKey);
+        }
+
+        revealUntil = ImGui.GetFrameCount() + 1;
+        scrollToOutlined = true;
+        log.Information("[Lists] Showing {0} entries for \"{1}\".", outlined.Count, term);
+    }
+
+    private bool Outlined(EntityCategory category) => outlined.Any(k => groupedEntities.TryGetValue(k, out var group) && group[0].Category == category);
+
     // Click one to fill it in.
     private void DrawSuggestions()
     {
@@ -3119,7 +4955,7 @@ public sealed partial class MapSidebarWindow
         foreach (var (term, detail) in shown)
         {
             if (ImGui.Selectable($"{term}##suggest"))
-                searchText = term;
+                Pick(term);
             ImGui.Indent();
             Theme.Wrapped(detail, Theme.Muted);
             ImGui.Unindent();
@@ -3147,11 +4983,7 @@ public sealed partial class MapSidebarWindow
     }
 
     // "Lv 56 - sorbet  x9"; a range when the spawns differ, and just the name when there is no level.
-    private static unsafe bool Attuned(uint current)
-    {
-        var player = FFXIVClientStructs.FFXIV.Client.Game.UI.PlayerState.Instance();
-        return player != null && player->IsAetherCurrentUnlocked(current);
-    }
+    private static bool Attuned(MapEntity thing) => Attune.Has(thing);
 
     private static string EntryLabel(List<MapEntity> group)
     {
@@ -3160,7 +4992,7 @@ public sealed partial class MapSidebarWindow
             : levels.Min() == levels.Max() ? $"Lv {levels.Min()} - "
             : $"Lv {levels.Min()}-{levels.Max()} - ";
         var suffix = group[0].Active ? " (active)" : group.Count > 1 ? $"  x{group.Count}" : string.Empty;
-        if (group[0].Category == EntityCategory.AetherCurrent && Attuned(group[0].DataId))
+        if (group[0].Category == EntityCategory.AetherCurrent && Attuned(group[0]))
             suffix = " (attuned)";
         var rank = group[0].Rank.Length > 0 ? $"Rank {group[0].Rank} - " : string.Empty;
         return rank + level + group[0].Name + suffix;
@@ -3182,7 +5014,7 @@ public sealed partial class MapSidebarWindow
     private static string MapName(MapEntity e) => e.Category switch
     {
         EntityCategory.Mining or EntityCategory.Botany => $"Lv {e.Level} {e.Name}",
-        EntityCategory.AetherCurrent => e.Name.StartsWith("Quest", StringComparison.Ordinal) ? "Quest aethercurrent" : string.Empty,
+        EntityCategory.AetherCurrent => e.Crystal ? e.Name : e.Name.StartsWith("Quest", StringComparison.Ordinal) ? "Quest aethercurrent" : string.Empty,
         _ => e.Name,
     };
 
@@ -3224,7 +5056,7 @@ public sealed partial class MapSidebarWindow
 
             foreach (var section in infoSections)
             {
-                ImGui.TextColored(Theme.Pink, section.Title);
+                ImGui.TextColored(Theme.AccentText, section.Title);
                 foreach (var line in section.Lines)
                     ImGui.TextWrapped(line);
                 ImGui.Spacing();
@@ -3233,7 +5065,7 @@ public sealed partial class MapSidebarWindow
             ImGui.Separator();
 
             // Positions are folded away: some monsters have well over a hundred.
-            if (ImGui.TreeNode($"Positions ({group.Count})"))
+            if (Chevrons.Tree($"Positions ({group.Count})"))
             {
                 foreach (var entity in group)
                     ImGui.Text($"X {entity.World.X:F1}  Y {entity.World.Y:F1}  Z {entity.World.Z:F1}");
@@ -3253,10 +5085,11 @@ public sealed partial class MapSidebarWindow
     {
         EntityCategory.Npc => "All NPCs",
         EntityCategory.Vendor => "Vendors",
+        EntityCategory.Repair => "Repairs",
         EntityCategory.CardPlayer => "Card players",
         EntityCategory.Monster => "Monsters",
         EntityCategory.Fate => "FATEs",
-        EntityCategory.AetherCurrent => "Aethercurrents",
+        EntityCategory.AetherCurrent => "Crystals & Currents",
         EntityCategory.Mining => "Mining",
         EntityCategory.Botany => "Botany",
         EntityCategory.Fishing => "Fishing",
@@ -3274,10 +5107,18 @@ public sealed partial class MapSidebarWindow
         if (config.EntryColors.TryGetValue(entity.GroupKey, out var picked))
             return picked;
 
+        // Crystals are told apart from the currents they're listed with.
+        if (entity.Crystal)
+            return CrystalColor;
+
+        // A colour given to the whole category beats the colours by ticking order.
+        if (config.ListColors.TryGetValue(entity.Category, out var listed))
+            return listed;
+
         // Gathering and fishing keep to their own shades, unless the list was given a colour.
         if (Shades(entity.Category) is { } shades)
         {
-            if (config.ListColors.ContainsKey(entity.Category) || !config.ColorByOrder || !slots.TryGetValue(entity.GroupKey, out var place))
+            if (!config.ColorByOrder || !slots.TryGetValue(entity.GroupKey, out var place))
                 return ColorFor(entity.Category);
 
             return shades[place % shades.Length];
@@ -3288,6 +5129,8 @@ public sealed partial class MapSidebarWindow
 
         return ColorFor(entity.Category);
     }
+
+    private static readonly Vector4 CrystalColor = new(0.35f, 0.86f, 1f, 1f);
 
     // Told apart by shade within their own family: browns and greys, greens and aquas, blues and silvers.
     private static readonly Vector4[] MiningShades =
@@ -3344,6 +5187,7 @@ public sealed partial class MapSidebarWindow
     {
         EntityCategory.Npc => new Vector4(0.4f, 0.8f, 1f, 1f),
         EntityCategory.Vendor => new Vector4(0.4f, 1f, 0.85f, 1f),
+        EntityCategory.Repair => new Vector4(1f, 0.78f, 0.35f, 1f),
         EntityCategory.CardPlayer => new Vector4(1f, 0.55f, 0.85f, 1f),
         EntityCategory.Monster => new Vector4(1f, 0.35f, 0.35f, 1f),
         EntityCategory.Fate => new Vector4(1f, 0.85f, 0.2f, 1f),

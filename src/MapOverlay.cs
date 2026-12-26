@@ -56,6 +56,12 @@ public sealed class MapOverlay
         return (min, min + new Vector2(view->Width * view->Transform.M11, view->Height * view->Transform.M22));
     }
 
+    /// <summary>A spot to ring for one frame, such as the aetheryte being pointed at in the teleport list.</summary>
+    public Vector3? Highlight { get; set; }
+
+    /// <summary>The places of whatever is pointed at in a list, ringed for one frame, ticked or not.</summary>
+    public List<Vector3> Pointed { get; } = new();
+
     public unsafe void Draw(IReadOnlyList<(Vector3 World, Vector4 Color, string Name, float Radius, Vector2 Size, Vector4 Border, float BorderWidth, string Icon, MapOverlay.NameStyle Text)> points, IReadOnlyDictionary<Vector3, (TimeSpan Left, TimeSpan Total)> dead, bool showZones, bool rings, IReadOnlyList<Vector3> route)
     {
         var addon = (AddonAreaMap*)gameGui.GetAddonByName<AtkUnitBase>("AreaMap");
@@ -115,6 +121,8 @@ public sealed class MapOverlay
         if (route.Count > 0)
             drawList.AddCircleFilled(last, 4f * ImGuiHelpers.GlobalScale, ImGui.GetColorU32(Theme.BrandPink));
         (Vector2 At, TimeSpan Left)? hovered = null;
+        // Each name is written once; its other spots are known by their colour.
+        var written = new HashSet<string>();
         // One group per entry: its points are split into areas, each shaded and named once.
         // Gathering nodes come with their own area size: shade a circle that big.
         foreach (var node in points.Where(p => p.Radius > 0))
@@ -136,7 +144,8 @@ public sealed class MapOverlay
                     drawList.AddCircle(at, dot, edge, 0, node.BorderWidth);
             }
 
-            Label(drawList, at, Icons.IsPicture(node.Icon) ? dot * 2.2f : dot, node.Size.Y, ImGui.GetColorU32(node.Text.Color), node.Name, ImGui.GetColorU32(node.Text.Border), node.Text.Width);
+            if (written.Add(node.Name))
+                Label(drawList, at, Icons.IsPicture(node.Icon) ? dot * 2.2f : dot, node.Size.Y, ImGui.GetColorU32(node.Text.Color), node.Name, ImGui.GetColorU32(node.Text.Border), node.Text.Width);
         }
 
         foreach (var entry in points.Where(p => p.Radius <= 0).GroupBy(p => (p.Name, p.Color, p.Size, p.Border, p.BorderWidth, p.Icon, p.Text)))
@@ -145,7 +154,9 @@ public sealed class MapOverlay
             var edge = ImGui.GetColorU32(entry.Key.Border);
             var line = entry.Key.BorderWidth;
             var tint = ImGui.GetColorU32(entry.Key.Color);
-            var areas = Zones.Cluster(entry.Select(p => new Vector2(p.World.X, p.World.Z)));
+            // The biggest area first, so that is the one that gets the name.
+            var areas = Zones.Cluster(entry.Select(p => new Vector2(p.World.X, p.World.Z))).OrderByDescending(a => a.Count);
+            var total = entry.Count();
             foreach (var area in areas)
             {
                 var spots = area.Select(p => ToScreen(new Vector3(p.X, 0, p.Y))).ToList();
@@ -165,19 +176,19 @@ public sealed class MapOverlay
 
                 foreach (var at in living)
                 {
-                    if (Icons.Draw(drawList, at, (grouped ? dot * 0.6f : dot) * 2.2f, entry.Key.Icon, tint, edge, line))
+                    if (Icons.Draw(drawList, at, dot * 2.2f, entry.Key.Icon, tint, edge, line))
                         continue;
 
-                    drawList.AddCircleFilled(at, grouped ? dot * 0.6f : dot, tint);
+                    drawList.AddCircleFilled(at, dot, tint);
                     if (line > 0f)
-                        drawList.AddCircle(at, grouped ? dot * 0.6f : dot, edge, 0, line);
+                        drawList.AddCircle(at, dot, edge, 0, line);
                 }
 
                 // Where one of this area's monsters died: a small ring that fills until it is due back.
                 TimeSpan? next = null;
                 foreach (var (world, wait) in dead)
                 {
-                    if (!rings || !area.Contains(new Vector2(world.X, world.Z)))
+                    if (!rings || wait.Total <= TimeSpan.Zero || !area.Contains(new Vector2(world.X, world.Z)))
                         continue;
 
                     if (next == null || wait.Left < next)
@@ -193,7 +204,10 @@ public sealed class MapOverlay
                 // With shading, one name in the middle of the area; without, one beside every dot.
                 foreach (var at in grouped ? new List<Vector2> { spots.Aggregate(Vector2.Zero, (sum, p) => sum + p) / spots.Count } : living)
                 {
-                    var label = grouped ? $"{entry.Key.Name} x{area.Count}" : entry.Key.Name;
+                    if (!written.Add(entry.Key.Name))
+                        break;
+
+                    var label = total > 1 ? $"{entry.Key.Name} x{total}" : entry.Key.Name;
                     Label(drawList, at, !grouped && Icons.IsPicture(entry.Key.Icon) ? dot * 2.2f : dot, entry.Key.Size.Y, ImGui.GetColorU32(entry.Key.Text.Color), label, ImGui.GetColorU32(entry.Key.Text.Border), entry.Key.Text.Width);
                 }
 
@@ -206,6 +220,34 @@ public sealed class MapOverlay
                         ImGui.GetColorU32(Vector4.One), $"next {soonest:m\\:ss}", ImGui.GetColorU32(new Vector4(0f, 0f, 0f, 1f)), 1f);
                 }
             }
+        }
+
+        if (Highlight is { } spotlight)
+        {
+            Highlight = null;
+            var at = ToScreen(spotlight);
+            var pulse = 0.5f + (0.5f * MathF.Sin((float)ImGui.GetTime() * 4f));
+            var reach = (20f + (4f * pulse)) * ImGuiHelpers.GlobalScale;
+            drawList.AddCircleFilled(at, reach, ImGui.GetColorU32(new Vector4(0.35f, 0.86f, 1f, 0.25f)), 48);
+            drawList.AddCircle(at, reach, ImGui.GetColorU32(new Vector4(0f, 0f, 0f, 0.8f)), 48, 4f * ImGuiHelpers.GlobalScale);
+            drawList.AddCircle(at, reach, ImGui.GetColorU32(new Vector4(0.35f, 0.86f, 1f, 1f)), 48, 2f * ImGuiHelpers.GlobalScale);
+            Icons.Draw(drawList, at, 11f * ImGuiHelpers.GlobalScale, Icons.Aetheryte,
+                ImGui.GetColorU32(new Vector4(0.35f, 0.86f, 1f, 1f)), 0, 0f);
+        }
+
+        if (Pointed.Count > 0)
+        {
+            var reach = (13f + (3f * (0.5f + (0.5f * MathF.Sin((float)ImGui.GetTime() * 4f))))) * ImGuiHelpers.GlobalScale;
+            foreach (var spot in Pointed)
+            {
+                var at = ToScreen(spot);
+                drawList.AddCircleFilled(at, reach, ImGui.GetColorU32(new Vector4(1f, 0.45f, 0.72f, 0.3f)), 32);
+                drawList.AddCircle(at, reach, ImGui.GetColorU32(new Vector4(0f, 0f, 0f, 0.8f)), 32, 4f * ImGuiHelpers.GlobalScale);
+                drawList.AddCircle(at, reach, ImGui.GetColorU32(new Vector4(1f, 0.45f, 0.72f, 1f)), 32, 2f * ImGuiHelpers.GlobalScale);
+                drawList.AddCircleFilled(at, 3f * ImGuiHelpers.GlobalScale, ImGui.GetColorU32(Vector4.One), 12);
+            }
+
+            Pointed.Clear();
         }
 
         // Last, so it sits on top of everything else.
@@ -291,7 +333,7 @@ public sealed class MapOverlay
         {
             var offset = new Vector2(world.X - player.Position.X, world.Z - player.Position.Z) * perYalm;
             offset = new Vector2((cos * offset.X) - (sin * offset.Y), (sin * offset.X) + (cos * offset.Y));
-            if (offset.Length() <= reach)
+            if (offset.Length() <= reach && wait.Total > TimeSpan.Zero)
                 Ring(drawList, centre + offset, 4f * ImGuiHelpers.GlobalScale, wait, ImGui.GetColorU32(Theme.BrandPink), 2f);
         }
     }

@@ -59,6 +59,9 @@ public sealed class Navigation
     private readonly System.Diagnostics.Stopwatch still = System.Diagnostics.Stopwatch.StartNew();
     private Vector3 lastSpot;
     private int unstickTries;
+    // Set while rising above something flown into.
+    private System.Diagnostics.Stopwatch? climbing;
+    private float climbTo;
 
     /// <summary>Where the current route is going, with the ground height actually used.</summary>
     public Vector3? Destination { get; private set; }
@@ -107,6 +110,7 @@ public sealed class Navigation
         {
             takingOff = null;
             mountingUp = null;
+            climbing = null;
             if (!moveCloseTo.InvokeFunc(destination, false, 3f))
                 return;
 
@@ -178,6 +182,19 @@ public sealed class Navigation
 
         try
         {
+            if (climbing != null)
+            {
+                // High enough, or as high as it will go: carry on to where we were headed.
+                if (player.Position.Y >= climbTo - 3f || climbing.ElapsedMilliseconds > 4000)
+                {
+                    climbing = null;
+                    moveCloseTo.InvokeFunc(destination, ShouldFly(), 3f);
+                }
+
+                still.Restart();
+                return;
+            }
+
             if (mountingUp != null)
             {
                 // Mounted, or the summon didn't happen: set off either way.
@@ -267,6 +284,16 @@ public sealed class Navigation
             var actions = FFXIVClientStructs.FFXIV.Client.Game.ActionManager.Instance();
             if (actions != null && !condition[ConditionFlag.InFlight])
                 actions->UseAction(FFXIVClientStructs.FFXIV.Client.Game.ActionType.GeneralAction, 2);
+
+            if (condition[ConditionFlag.InFlight])
+            {
+                // Higher each time it happens on the same trip.
+                climbTo = player.Position.Y + (25f * unstickTries);
+                climbing = System.Diagnostics.Stopwatch.StartNew();
+                log.Information("[Move] Flew into something; climbing {0} yalms to get over it.", 25 * unstickTries);
+                moveCloseTo.InvokeFunc(player.Position with { Y = climbTo }, true, 1f);
+                return;
+            }
 
             moveCloseTo.InvokeFunc(destination, ShouldFly(), 3f);
         }
@@ -392,6 +419,7 @@ public sealed class Navigation
             landing = null;
             takingOff = null;
             mountingUp = null;
+            climbing = null;
             stop.InvokeAction();
             return "Stopped.";
         }

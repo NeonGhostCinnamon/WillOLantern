@@ -33,9 +33,27 @@ public sealed class SeenMonsters
     private readonly Stopwatch saveTimer = Stopwatch.StartNew();
     private bool unsaved;
 
-    // How long a killed monster's spot stays off the map. Real respawn times differ; a hunt mark's is far longer.
+    // How long a killed monster's spot stays off the map when it hasn't been timed yet.
     private TimeSpan Down => TimeSpan.FromSeconds(config.RespawnSeconds);
-    private TimeSpan HuntDown => TimeSpan.FromMinutes(config.HuntRespawnMinutes);
+    // A B rank hunt mark's respawn time.
+    private static readonly TimeSpan MarkDown = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan LongestTimed = TimeSpan.FromMinutes(15);
+    // Further than this from where a monster lived, you might not see it come back.
+    private const float Watching = 60f;
+    private readonly Dictionary<ulong, Vector3> homes = new();
+    private readonly List<Timed> timing = new();
+    private readonly Memory memory = new();
+    private readonly string memoryPath;
+    private Dictionary<uint, byte>? markRanks;
+
+    private sealed record Timed(ulong Id, uint NameId, Vector3 Home, DateTime When);
+
+    // What is kept between sessions: measured respawn times, and when A and S ranks were seen dead.
+    private sealed class Memory
+    {
+        public Dictionary<string, List<int>> Times { get; set; } = new();
+        public Dictionary<string, DateTime> Marks { get; set; } = new();
+    }
     private readonly Configuration config;
     // A monster can be killed this far from its spawn spot and still count for it.
     private const float Pulled = 40f;
@@ -51,6 +69,16 @@ public sealed class SeenMonsters
         this.dataManager = dataManager;
         this.log = log;
         path = Path.Combine(folder, "seen_monsters.json");
+        memoryPath = Path.Combine(folder, "respawn_times.json");
+        try
+        {
+            if (File.Exists(memoryPath))
+                memory = JsonSerializer.Deserialize<Memory>(File.ReadAllText(memoryPath)) ?? new();
+        }
+        catch (Exception ex)
+        {
+            log.Warning(ex, "Could not read the respawn times.");
+        }
 
         try
         {
@@ -94,42 +122,161 @@ public sealed class SeenMonsters
             Save();
     }
 
-    private void NoteDeaths(uint territory)
+    private unsafe void NoteDeaths(uint territory)
     {
         if (territory != deathsTerritory)
         {
             deaths.Clear();
+            homes.Clear();
+            timing.Clear();
             deathsTerritory = territory;
         }
 
         var now = DateTime.UtcNow;
+        var player = objectTable.LocalPlayer;
+        // A respawn is only timed if you stayed close enough to have seen it happen.
+        timing.RemoveAll(t => player == null || now - t.When > LongestTimed
+            || !Near(player.Position.X, player.Position.Z, t.Home, Watching));
         alive.Clear();
         foreach (var obj in objectTable)
         {
             if (obj is not IBattleNpc { BattleNpcKind: BattleNpcSubKind.Combatant } npc || npc.NameId == 0)
                 continue;
 
+            var id = npc.GameObjectId;
             if (npc.IsDead)
             {
-                if (deaths.TryAdd(npc.GameObjectId, (npc.NameId, npc.Position, now)))
-                    log.Information("[Dead] {0} died at {1}; taking its spot off the map.", npc.Name.TextValue, npc.Position);
+                if (!deaths.TryAdd(id, (npc.NameId, npc.Position, now)))
+                    continue;
+
+                log.Information("[Dead] {0} died at {1}; taking its spot off the map.", npc.Name.TextValue, npc.Position);
+                var rank = MarkRank(npc.NameId);
+                if (rank >= 2)
+                {
+                    memory.Marks[Key(territory, npc.NameId)] = now;
+                    SaveMemory();
+                    log.Information("[Dead] Hunt mark {0}: remembered for its respawn window.", npc.Name.TextValue);
+                }
+                else if (rank == 0 && ((NativeObject*)npc.Address)->FateId == 0 && homes.TryGetValue(id, out var home))
+                {
+                    timing.Add(new Timed(id, npc.NameId, home, now));
+                }
             }
             else if (npc.IsTargetable)
             {
                 alive.Add(npc.NameId);
-                if (deaths.Remove(npc.GameObjectId))
+                // The same one getting up again, or a new one where it lived.
+                var back = timing.FindIndex(t => t.NameId == npc.NameId
+                    && (t.Id == id || (!homes.ContainsKey(id) && Near(npc.Position.X, npc.Position.Z, t.Home))));
+                if (back >= 0)
+                {
+                    Learn(territory, npc.Name.TextValue, timing[back], now);
+                    deaths.Remove(timing[back].Id);
+                    timing.RemoveAt(back);
+                }
+
+                homes.TryAdd(id, npc.Position);
+                if (deaths.Remove(id))
                     log.Information("[Dead] {0} is back.", npc.Name.TextValue);
+                if (memory.Marks.Remove(Key(territory, npc.NameId)))
+                    SaveMemory();
             }
         }
 
         foreach (var (id, death) in deaths.ToList())
         {
-            if (now - death.When >= (HuntDown > Down ? HuntDown : Down))
+            if (now - death.When >= LongestTimed)
                 deaths.Remove(id);
         }
     }
 
-    /// <summary>The spots among these whose monster was killed lately, with the wait left and the whole wait.</summary>
+    private static string Key(uint territory, uint nameId) => $"{territory}:{nameId}";
+
+    // 1 is a B rank, 2 an A rank, 3 an S rank; 0 is an ordinary monster.
+    private byte MarkRank(uint nameId)
+    {
+        markRanks ??= dataManager.GetExcelSheet<NotoriousMonster>().Where(n => n.BNpcName.RowId != 0 && n.Rank is 1 or 2 or 3)
+            .GroupBy(n => n.BNpcName.RowId).ToDictionary(g => g.Key, g => g.First().Rank);
+        return markRanks.GetValueOrDefault(nameId);
+    }
+
+    private void Learn(uint territory, string name, Timed timed, DateTime now)
+    {
+        var seconds = (int)Math.Round((now - timed.When).TotalSeconds);
+        if (seconds < 3)
+            return;
+
+        var key = Key(territory, timed.NameId);
+        if (!memory.Times.TryGetValue(key, out var samples))
+            memory.Times[key] = samples = new List<int>();
+        samples.Add(seconds);
+        // The last few, so one odd measurement doesn't decide it.
+        if (samples.Count > 5)
+            samples.RemoveAt(0);
+        SaveMemory();
+        log.Information("[Dead] Timed {0}: back after {1} s; now using {2} s.", name, seconds, (int)Learned(territory, timed.NameId)!.Value.TotalSeconds);
+    }
+
+    // The middle one of the measured times, or null when this monster hasn't been timed.
+    private TimeSpan? Learned(uint territory, uint nameId) => memory.Times.TryGetValue(Key(territory, nameId), out var samples) && samples.Count > 0
+        ? TimeSpan.FromSeconds(samples.Order().ElementAt((samples.Count - 1) / 2))
+        : null;
+
+    private void SaveMemory()
+    {
+        try
+        {
+            File.WriteAllText(memoryPath, JsonSerializer.Serialize(memory));
+        }
+        catch (Exception ex)
+        {
+            log.Warning(ex, "Could not save the respawn times.");
+        }
+    }
+
+    // How long this one's spot stays off the map, and whether that is a known time or a guess.
+    private (TimeSpan Down, bool Known) Away(uint nameId) => MarkRank(nameId) == 1
+        ? (MarkDown, true)
+        : Learned(deathsTerritory, nameId) is { } learned ? (learned, true) : (Down, false);
+
+    // The earliest and latest an A or S rank can be back after dying.
+    private (TimeSpan From, TimeSpan To) Window(byte rank, uint nameId)
+    {
+        // Each S rank has its own published window.
+        if (rank == 3 && SpecialMarks.For(nameId, dataManager) is { } mark)
+            return (TimeSpan.FromHours(mark.From), TimeSpan.FromHours(mark.To));
+
+        var first = dataManager.GetExcelSheet<TerritoryType>().GetRowOrDefault(clientState.TerritoryType)?.ExVersion.RowId == 0;
+        if (rank == 2)
+            return first ? (TimeSpan.FromMinutes(200), TimeSpan.FromHours(5)) : (TimeSpan.FromHours(4), TimeSpan.FromHours(6));
+
+        return first ? (TimeSpan.FromHours(42), TimeSpan.FromHours(84)) : (TimeSpan.FromHours(84), TimeSpan.FromHours(132));
+    }
+
+    /// <summary>For an A or S rank you saw die: when it can be back. Empty otherwise.</summary>
+    public string MarkNote(IReadOnlyList<MapEntity> group)
+    {
+        if (group.Count == 0 || group[0].Category != EntityCategory.HuntMark)
+            return string.Empty;
+
+        var rank = MarkRank(group[0].DataId);
+        if (rank < 2 || !memory.Marks.TryGetValue(Key(clientState.TerritoryType, group[0].DataId), out var when))
+            return string.Empty;
+
+        var (from, to) = Window(rank, group[0].DataId);
+        var since = DateTime.UtcNow - when;
+        if (since >= to)
+            return string.Empty;
+
+        return since < from ? $"back in {Long(from - since)} to {Long(to - since)}" : $"may be back (window ends in {Long(to - since)})";
+
+        static string Long(TimeSpan t) => t.TotalHours >= 1 ? $"{(int)t.TotalHours} h {t.Minutes:00}" : $"{Math.Max(t.Minutes, 1)} min";
+    }
+
+    /// <summary>
+    /// The spots among these whose monster was killed lately, with the wait left and the whole wait. Both are zero when
+    /// there is no known time to count down.
+    /// </summary>
     public Dictionary<MapEntity, (TimeSpan Left, TimeSpan Total)> DeadSpots(IReadOnlyList<MapEntity> group)
     {
         var dead = new Dictionary<MapEntity, (TimeSpan Left, TimeSpan Total)>();
@@ -138,18 +285,35 @@ public sealed class SeenMonsters
 
         var now = DateTime.UtcNow;
         var hunt = group[0].Category == EntityCategory.HuntMark;
+        // An A or S rank stays off until its window opens.
+        if (hunt && MarkRank(group[0].DataId) is var rank and >= 2)
+        {
+            if (memory.Marks.TryGetValue(Key(clientState.TerritoryType, group[0].DataId), out var when) && now - when < Window(rank, group[0].DataId).From)
+            {
+                foreach (var entity in group)
+                    dead[entity] = (TimeSpan.Zero, TimeSpan.Zero);
+            }
+
+            return dead;
+        }
+
         foreach (var death in deaths.Values)
         {
-            if (now - death.When >= (hunt ? HuntDown : Down) || !group.Any(e => e.DataId == death.NameId))
+            if (!group.Any(e => e.DataId == death.NameId))
                 continue;
 
+            var (down, known) = Away(death.NameId);
+            if (now - death.When >= down)
+                continue;
+
+            var wait = known ? (down - (now - death.When), down) : (TimeSpan.Zero, TimeSpan.Zero);
             // There is only one of a hunt mark, so all its possible spots go, until it is seen again.
             if (hunt)
             {
                 if (!alive.Contains(death.NameId))
                 {
                     foreach (var entity in group)
-                        dead[entity] = (HuntDown - (now - death.When), HuntDown);
+                        dead[entity] = wait;
                 }
 
                 continue;
@@ -158,33 +322,27 @@ public sealed class SeenMonsters
             var spot = group.Where(e => e.DataId == death.NameId && !dead.ContainsKey(e) && Near(e.World.X, e.World.Z, death.At, Pulled))
                 .MinBy(e => Vector2.DistanceSquared(new Vector2(e.World.X, e.World.Z), new Vector2(death.At.X, death.At.Z)));
             if (spot != null)
-                dead[spot] = (Down - (now - death.When), Down);
+                dead[spot] = wait;
         }
 
         return dead;
     }
 
-    /// <summary>The wait left for each of this entry's monsters killed lately, soonest first.</summary>
+    /// <summary>The wait left for each of this entry's monsters with a known time, soonest first.</summary>
     public List<TimeSpan> Waits(IReadOnlyList<MapEntity> group)
     {
         if (group.Count == 0 || group[0].Category is not (EntityCategory.Monster or EntityCategory.HuntMark))
             return new List<TimeSpan>();
 
-        var down = group[0].Category == EntityCategory.HuntMark ? HuntDown : Down;
         var now = DateTime.UtcNow;
-        return deaths.Values.Where(d => group.Any(e => e.DataId == d.NameId))
-            .Select(d => down - (now - d.When)).Where(t => t > TimeSpan.Zero).OrderBy(t => t).ToList();
+        return deaths.Values.Where(d => group.Any(e => e.DataId == d.NameId) && MarkRank(d.NameId) < 2)
+            .Select(d => (Away: Away(d.NameId), d.When))
+            .Where(d => d.Away.Known)
+            .Select(d => d.Away.Down - (now - d.When)).Where(t => t > TimeSpan.Zero).OrderBy(t => t).ToList();
     }
 
-    /// <summary>Time until the first of this entry's dead spots is put back on the map.</summary>
-    public TimeSpan RespawnsIn(IReadOnlyList<MapEntity> group)
-    {
-        var down = group[0].Category == EntityCategory.HuntMark ? HuntDown : Down;
-        var now = DateTime.UtcNow;
-        var left = deaths.Values.Where(d => group.Any(e => e.DataId == d.NameId))
-            .Select(d => down - (now - d.When)).Where(t => t > TimeSpan.Zero);
-        return left.DefaultIfEmpty(TimeSpan.Zero).Min();
-    }
+    /// <summary>Time until the first of this entry's dead spots is back, or zero when there is no known time.</summary>
+    public TimeSpan RespawnsIn(IReadOnlyList<MapEntity> group) => Waits(group).FirstOrDefault();
 
     /// <summary>Whether this entry's monster was killed lately and none of it is alive around you.</summary>
     public bool IsDown(IReadOnlyList<MapEntity> group) =>

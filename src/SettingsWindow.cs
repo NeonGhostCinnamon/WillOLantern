@@ -1,4 +1,5 @@
-﻿using System.Collections.Generic;
+﻿using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Numerics;
 using Dalamud.Bindings.ImGui;
@@ -67,9 +68,40 @@ public sealed class SettingsWindow : IDisposable
 
     private static float S(float v) => v * ImGuiHelpers.GlobalScale;
 
-    private static readonly string[] Tabs = { "General", "Appearance", "Map", "Farming", "Gathering", "Hand-off", "Alerts", "Setup" };
+    private static readonly string[] Tabs = { "General", "Lists", "Map", "Lantern", "Appearance", "Farming", "FATEs", "Gathering", "Hand-off", "Alerts" };
     private int tab;
     private bool unsaved;
+
+    // What's typed in the search box; static so the labels drawn by static helpers can light up too.
+    private static string find = string.Empty;
+    private int found;
+
+    private static bool Found(string label)
+        => find.Length > 0 && label.Split("##")[0].Contains(find, System.StringComparison.OrdinalIgnoreCase);
+
+    private void DrawSearch()
+    {
+        ImGui.SetNextItemWidth(-1f);
+        ImGui.InputTextWithHint("##findsetting", "Search settings...", ref find, 60);
+        Theme.ClearBox(ref find);
+        ImGui.Dummy(new Vector2(0, S(2)));
+    }
+
+    // Every page's matching cards, one under another.
+    private void DrawResults()
+    {
+        var open = tab;
+        found = 0;
+        for (var i = 0; i < Tabs.Length; i++)
+        {
+            tab = i;
+            DrawPage();
+        }
+
+        tab = open;
+        if (found == 0)
+            Note("No settings match that.");
+    }
 
     public void Draw()
     {
@@ -84,14 +116,21 @@ public sealed class SettingsWindow : IDisposable
         {
             Seasons.Decorate();
             DrawHeader();
+            DrawSearch();
 
             var footer = ImGui.GetFrameHeight() + S(4) + ImGui.GetStyle().ItemSpacing.Y;
             var height = ImGui.GetContentRegionAvail().Y - footer;
             DrawNav(height);
             ImGui.SameLine(0, S(8));
             // Only the page scrolls, so the title, pages and links stay in reach.
-            if (ImGui.BeginChild($"##page{tab}", new Vector2(0, height)))
-                DrawPage();
+            if (ImGui.BeginChild(find.Length > 0 ? "##pagefound" : $"##page{tab}", new Vector2(0, height)))
+            {
+                if (find.Length > 0)
+                    DrawResults();
+                else
+                    DrawPage();
+            }
+
             ImGui.EndChild();
 
             DrawFooter();
@@ -100,7 +139,7 @@ public sealed class SettingsWindow : IDisposable
         ImGui.End();
 
         // Choosing an icon works here with the map closed too.
-        if (Icons.PickingFor)
+        if (Icons.PickingFor && !Icons.FromList)
             Icons.DrawPicker(config, _ => true);
 
         // Sliders are saved when let go, not on every step of a drag.
@@ -119,11 +158,9 @@ public sealed class SettingsWindow : IDisposable
             for (var i = 0; i < Tabs.Length; i++)
                 NavRow(i);
 
-            ImGui.Dummy(new Vector2(0, S(6)));
-            ImGui.SetCursorPosX(ImGui.GetCursorPosX() + S(10));
-            ImGui.TextColored(Theme.Muted, $"v{UpdateChecker.Shown}");
             if (Updates?.Newer != null)
             {
+                ImGui.Dummy(new Vector2(0, S(6)));
                 ImGui.SetCursorPosX(ImGui.GetCursorPosX() + S(10));
                 ImGui.TextColored(Theme.AccentText, "Update ready");
                 if (ImGui.IsItemClicked())
@@ -142,7 +179,7 @@ public sealed class SettingsWindow : IDisposable
         var width = ImGui.GetContentRegionAvail().X;
         var pos = ImGui.GetCursorScreenPos();
         if (ImGui.InvisibleButton($"##nav{index}", new Vector2(width, rowHeight)))
-            tab = index;
+            (tab, find) = (index, string.Empty);
         var hovered = ImGui.IsItemHovered();
 
         var draw = ImGui.GetWindowDrawList();
@@ -174,7 +211,7 @@ public sealed class SettingsWindow : IDisposable
     private void DrawFooter()
     {
         var width = (ImGui.GetContentRegionAvail().X - ImGui.GetStyle().ItemSpacing.X) / 2f;
-        if (Theme.LinkButton("##github", FontAwesomeIcon.CodeBranch, "GitHub", width: width))
+        if (Theme.LinkButton("##github", FontAwesomeIcon.CodeBranch, $"GitHub v{UpdateChecker.Shown}", width: width))
             Dalamud.Utility.Util.OpenLink(GitHubUrl);
         if (ImGui.IsItemHovered())
             ImGui.SetTooltip(GitHubUrl);
@@ -188,9 +225,23 @@ public sealed class SettingsWindow : IDisposable
     // A card with a pink title that folds it away, remembered between sessions.
     private void Card(string id, string title, Action body)
     {
+        // With automation off, the settings that only steer it (and name its plugins) aren't there at all.
+        if (config.NoAutomation && id is "combat" or "hunting" or "care" or "fates" or "gathering" or "handoff")
+            return;
+
+        var searching = find.Length > 0;
+        if (searching)
+        {
+            if (!SettingsSearch.Matches(id, title, find))
+                return;
+
+            found++;
+        }
+
         Theme.Card(id, () =>
         {
-            var closed = config.CollapsedCards.Contains(id);
+            // Found cards show open, whatever was folded.
+            var closed = !searching && config.CollapsedCards.Contains(id);
             var start = ImGui.GetCursorScreenPos();
             using (Plugin.PluginInterface.UiBuilder.IconFontHandle.Push())
                 ImGui.TextColored(Theme.Muted, (closed ? FontAwesomeIcon.ChevronRight : FontAwesomeIcon.ChevronDown).ToIconString());
@@ -198,14 +249,14 @@ public sealed class SettingsWindow : IDisposable
             using (SidebarFont.Available ? SidebarFont.Push() : null)
             {
                 ImGui.SetWindowFontScale(0.85f);
-                ImGui.TextColored(Theme.AccentText, title);
+                ImGui.TextColored(Theme.AccentText, searching ? $"{Tabs[tab]}: {title}" : title);
                 ImGui.SetWindowFontScale(1f);
             }
 
             var end = ImGui.GetItemRectMax();
             var after = ImGui.GetCursorScreenPos();
             ImGui.SetCursorScreenPos(start);
-            if (ImGui.InvisibleButton("##fold", new Vector2(end.X - start.X, end.Y - start.Y)))
+            if (ImGui.InvisibleButton("##fold", new Vector2(end.X - start.X, end.Y - start.Y)) && !searching)
             {
                 if (!config.CollapsedCards.Remove(id))
                     config.CollapsedCards.Add(id);
@@ -222,39 +273,57 @@ public sealed class SettingsWindow : IDisposable
 
     private void DrawPage()
     {
+        if (config.NoAutomation && find.Length == 0 && tab is >= 5 and <= 8)
+            Theme.Wrapped("Automation is off, so its settings are hidden.", Theme.Muted);
+
         switch (tab)
         {
             case 0:
-                Card("lists", "Lists to show", DrawLists);
+                Card("setup", "Is everything ready?", DrawSetup);
                 Card("updates", "Updates", DrawUpdates);
+                Card("share", "Share your settings", DrawShare);
+                Card("history", "Past runs", DrawHistory);
+                Card("automation", "Automation", DrawAutomation);
                 break;
             case 1:
-                Card("appearance", "Position", DrawPosition);
-                Card("theme", "Theme", DrawThemes);
-                Card("season", "Seasons and holidays", DrawSeasons);
+                Card("lists", "Lists to show", DrawLists);
+                Card("players", "Players", DrawPlayerSettings);
+                Card("extratabs", "Your tabs under Tools", DrawExtraTabs);
                 break;
             case 2:
                 Card("mapmarks", "On the map", DrawMap);
                 Card("ordercolours", "Colours for ticked entries", DrawOrderColours);
-                Card("panel", "Map panel", DrawPanel);
                 break;
             case 3:
-                Card("travel", "Travel", DrawTravel);
-                Card("combat", "Combat", DrawCombat);
-                Card("hunting", "Hunting behaviour", DrawHunting);
+                Card("panel", "Lantern on the map", DrawPanel);
                 break;
             case 4:
-                Card("gathering", "Gathering and fishing", DrawGathering);
+                Card("appearance", "List position", DrawPosition);
+                Card("skycard", "Sky card", () => SkyCardOptions?.Invoke());
+                Card("theme", "Theme", DrawThemes);
+                Card("font", "Font", DrawFont);
+                Card("season", "Seasons and holidays", DrawSeasons);
                 break;
             case 5:
-                Card("handoff", "Let another plugin do it", DrawHandoff);
+                Card("combat", "Combat", DrawCombat);
+                Card("hunting", "Hunting behaviour", DrawHunting);
+                Card("travel", "Travel", DrawTravel);
+                Card("care", "Gear, food and bags", DrawCare);
                 break;
             case 6:
-                Card("alerts", "Hunt marks (A and S rank)", DrawAlerts);
-                Card("timed", "Timed fish and nodes", DrawTimed);
+                Card("fates", "FATEs", DrawFates);
+                break;
+            case 7:
+                Card("gathering", "Gathering and fishing", DrawGathering);
+                break;
+            case 8:
+                Card("handoff", "Let another plugin do it", DrawHandoff);
                 break;
             default:
-                Card("setup", "Is everything ready?", DrawSetup);
+                Card("alerts", "Hunt marks and FATEs", DrawAlerts);
+                Card("timed", "Timed fish and nodes", DrawTimed);
+                Card("runs", "Runs and tells", DrawRunAlerts);
+                Card("alarms", "Alarms", () => Alarms?.Invoke());
                 break;
         }
     }
@@ -268,10 +337,6 @@ public sealed class SettingsWindow : IDisposable
         Theme.Heading(titleFont, (button * 2) + S(14), ("Will-", false), ("o", true), ("-Lantern", false));
         var after = ImGui.GetCursorPos();
 
-        ImGui.SetCursorPos(top);
-        if (Icon.TryGetWrap(out var icon, out _))
-            ImGui.Image(icon.Handle, new Vector2(button));
-
         ImGui.SetCursorPos(new Vector2(top.X + width - button, top.Y));
         if (Theme.IconCircle("##close", FontAwesomeIcon.Times, Theme.Text, button))
             Open = false;
@@ -280,7 +345,7 @@ public sealed class SettingsWindow : IDisposable
         if (Theme.ThemeButton("##theme", config, button))
         {
             log.Information("[Settings] Theme {0}, season {1}, seasonal {2}.", config.Theme, config.Season,
-                config.SeasonDecorations ? "on" : "off");
+                config.SeasonDecorations || config.HolidayDecorations == true ? "on" : "off");
             Save();
         }
 
@@ -291,33 +356,30 @@ public sealed class SettingsWindow : IDisposable
 
     private void DrawSeasons()
     {
-        Check("Holiday and season decorations", config.SeasonDecorations, v =>
-        {
-            config.SeasonDecorations = v;
-            Seasons.Decorated = v;
-        });
-        if (config.SeasonDecorations)
+        Check("Season decorations", config.SeasonDecorations, v => config.SeasonDecorations = Seasons.SeasonsOn = v);
+        Check("Holiday decorations", config.HolidayDecorations ?? config.SeasonDecorations, v => config.HolidayDecorations = Seasons.HolidaysOn = v);
+        if (Seasons.Decorated)
         {
             Check("Rotate the items", config.SeasonRotate, v => config.SeasonRotate = Seasons.Rotate = v);
-            Number("Fewest items at a time", config.SeasonMinAmount, 0, 60, "%d", v =>
+            Number("Fewest items at a time", config.SeasonMinAmount, 0, 60, "%d", new Configuration().SeasonMinAmount, v =>
             {
                 config.SeasonMinAmount = Seasons.MinAmount = v;
                 config.SeasonMaxAmount = Seasons.MaxAmount = Math.Max(config.SeasonMaxAmount, v);
             });
-            Number("Most items at a time", config.SeasonMaxAmount, 1, 60, "%d", v =>
+            Number("Most items at a time", config.SeasonMaxAmount, 1, 60, "%d", new Configuration().SeasonMaxAmount, v =>
             {
                 config.SeasonMaxAmount = Seasons.MaxAmount = v;
                 config.SeasonMinAmount = Seasons.MinAmount = Math.Min(config.SeasonMinAmount, v);
             });
-            Number("Item opacity", config.SeasonOpacity, 5, 100, "%d%%", v => config.SeasonOpacity = Seasons.Opacity = v);
-            Number("Item speed", config.SeasonSpeed, 10, 400, "%d%%", v => config.SeasonSpeed = Seasons.Speed = v);
+            Number("Item opacity", config.SeasonOpacity, 5, 100, "%d%%", new Configuration().SeasonOpacity, v => config.SeasonOpacity = Seasons.Opacity = v);
+            Number("Item speed", config.SeasonSpeed, 10, 400, "%d%%", new Configuration().SeasonSpeed, v => config.SeasonSpeed = Seasons.Speed = v);
             // Moving one size past the other takes the other with it.
-            Number("Smallest item", config.SeasonMinSize, 6, 48, "%d", v =>
+            Number("Smallest item", config.SeasonMinSize, 6, 48, "%d", new Configuration().SeasonMinSize, v =>
             {
                 config.SeasonMinSize = Seasons.MinSize = v;
                 config.SeasonMaxSize = Seasons.MaxSize = Math.Max(config.SeasonMaxSize, v);
             });
-            Number("Largest item", config.SeasonMaxSize, 6, 48, "%d", v =>
+            Number("Largest item", config.SeasonMaxSize, 6, 48, "%d", new Configuration().SeasonMaxSize, v =>
             {
                 config.SeasonMaxSize = Seasons.MaxSize = v;
                 config.SeasonMinSize = Seasons.MinSize = Math.Min(config.SeasonMinSize, v);
@@ -343,7 +405,7 @@ public sealed class SettingsWindow : IDisposable
         Note("Seasons are the northern hemisphere's.");
         DrawOwnHolidays();
 
-        if (ImGui.TreeNode("Which to show"))
+        if (Chevrons.Tree("Which to show"))
         {
             foreach (var season in System.Enum.GetValues<SeasonChoice>().Where(x => x != SeasonChoice.Automatic))
             {
@@ -405,7 +467,7 @@ public sealed class SettingsWindow : IDisposable
                 ImGui.SetTooltip("Delete this holiday");
             ImGui.SameLine();
             ImGui.AlignTextToFramePadding();
-            if (!ImGui.TreeNode($"{holiday.Name}###holiday{holiday.Id}"))
+            if (!Chevrons.Tree($"{holiday.Name}###holiday{holiday.Id}"))
                 continue;
 
             var name = holiday.Name;
@@ -527,6 +589,23 @@ public sealed class SettingsWindow : IDisposable
             Save();
         }
 
+        var heading = Theme.AccentText;
+        if (ImGui.ColorEdit4("Pink text colour##headingtext", ref heading, ImGuiColorEditFlags.NoInputs))
+        {
+            config.HeadingText = Theme.PinkText = heading;
+            Save();
+        }
+
+        if (config.HeadingText != null)
+        {
+            ImGui.SameLine();
+            if (Theme.SmallButton("Reset##headingtext"))
+            {
+                config.HeadingText = Theme.PinkText = null;
+                Save();
+            }
+        }
+
         if (Theme.Button("New theme"))
         {
             var number = 1;
@@ -581,10 +660,10 @@ public sealed class SettingsWindow : IDisposable
             unsaved = true;
         }
 
-        Swatch("Background", own.Background, v => own.Background = v);
-        Swatch("Side bar", own.Sidebar, v => own.Sidebar = v);
-        Swatch("Text", own.Text, v => own.Text = v);
-        Swatch("Accent", own.Accent, v => own.Accent = v);
+        Swatch("Background", own.Background, new Vector4(0.169f, 0.169f, 0.204f, 1f), v => own.Background = v);
+        Swatch("Side bar", own.Sidebar, new Vector4(0.133f, 0.133f, 0.165f, 1f), v => own.Sidebar = v);
+        Swatch("Text", own.Text, new Vector4(0.93f, 0.93f, 0.95f, 1f), v => own.Text = v);
+        Swatch("Accent", own.Accent, Theme.BrandPink, v => own.Accent = v);
         if (Theme.Button("Copy share code##theme"))
             Copy("theme", own);
         ImGui.SameLine();
@@ -598,13 +677,30 @@ public sealed class SettingsWindow : IDisposable
         }
     }
 
-    private void Swatch(string label, Vector4 value, System.Action<Vector4> set)
+    private void Swatch(string label, Vector4 value, Vector4 usual, System.Action<Vector4> set)
     {
-        if (!ImGui.ColorEdit4($"{label}##theme", ref value, ImGuiColorEditFlags.NoInputs | ImGuiColorEditFlags.NoAlpha))
+        var changed = ImGui.ColorEdit4($"{label}##theme", ref value, ImGuiColorEditFlags.NoInputs | ImGuiColorEditFlags.NoAlpha);
+        if (Sliders.Reset($"theme{label}"))
+            (value, changed) = (usual, true);
+        if (!changed)
             return;
 
         set(value with { W = 1f });
         unsaved = true;
+    }
+
+    private void DrawFont()
+    {
+        var face = config.Font;
+        ImGui.TextColored(Theme.Muted, "Font");
+        var over = ImGui.IsItemHovered();
+        var picked = Fonts.Combo("##lanternfont", ref face);
+        SettingsTips.Show("Font", over || ImGui.IsItemHovered());
+        if (picked)
+        {
+            config.Font = face;
+            Save();
+        }
     }
 
     private void DrawPosition()
@@ -625,27 +721,37 @@ public sealed class SettingsWindow : IDisposable
         }
 
         ImGui.Dummy(new Vector2(0, S(4)));
-        var corner = (int)config.StatusCorner;
-        // In the same order as MapCorner.
-        if (Choice("Little menu on the map", ref corner, "Upper left\0Upper right\0Lower right\0Lower left\0"))
-        {
-            config.StatusCorner = (MapCorner)corner;
-            log.Information("[Settings] Map panel moved to {0}.", config.StatusCorner);
-            Save();
-        }
-
-        if (!config.ShowStatusPanel)
-            Note("The little menu is turned off under Map.");
+        Check("Show the sky card at the top of the list", config.SkyCard, v => config.SkyCard = v);
     }
 
     private static readonly (string Id, string Name)[] SidebarLists =
     {
-        ("npc", "NPCs"), ("monster", "Monsters"), ("hunt", "Hunt Marks"),
-        ("fate", "FATEs"), ("aether", "Aethercurrents"), ("gathering", "Gathering"),
+        ("npc", "NPCs"), ("players", "Players"), ("monster", "Monsters"), ("hunt", "Hunt Marks"),
+        ("fate", "FATEs"), ("quest", "Quests"), ("aether", "Crystals & Currents"), ("gathering", "Gathering"),
+        ("sight", "Sightseeing"), ("favourites", "Favourites"), ("sets", "Saved sets"), ("shopping", "Shopping list"), ("bills", "Hunt bills"), ("societies", "Allied society quests"), ("log", "Hunting log"), ("relic", "Relic"), ("zones", "Other zones"), ("teleport", "Teleport"), ("timers", "Timers"),
     };
+
+    private void DrawAutomation()
+    {
+        Theme.Wrapped(Configuration.AutomationWarning, Theme.AccentText);
+        Check("Turn on automation", config.AutomationOn, v => config.AutomationOn = v);
+        Theme.Wrapped("Adds Farm, Gather, Fish, FATEs, teleporting, repairs and hand-off. Walking to an NPC or monster works either way. Turning it off stops anything running. "
+            + "Lists, map markers and timers work either way.", Theme.Muted);
+    }
+
+    private void DrawPlayerSettings()
+    {
+        var radius = config.PlayerRadius;
+        if (Sliders.Int("Show within (yalms)##playerradius", ref radius, 0, 100, "%d", ImGui.GetFontSize() * 14f, out var set, 0))
+            config.PlayerRadius = radius;
+        if (set)
+            Save();
+        Theme.Wrapped("0 lists everyone the game has around you. A distance lists only those that close.", Theme.Muted);
+    }
 
     private void DrawLists()
     {
+        Check("Also list the ones with nothing in them", config.ShowEmptyLists, v => config.ShowEmptyLists = v);
         if (!ImGui.BeginTable("##lists", 2))
             return;
 
@@ -662,6 +768,46 @@ public sealed class SettingsWindow : IDisposable
         }
 
         ImGui.EndTable();
+
+        ImGui.Spacing();
+        Check("Hide Crystals & Currents once all are found", config.HideFoundCrystals, v => config.HideFoundCrystals = v);
+        Check("Sightseeing: only ones you can do now", config.SightsNowOnly, v => config.SightsNowOnly = v);
+    }
+
+    private void DrawExtraTabs()
+    {
+        if (config.ExtraTabs.Count == 0)
+            Note("No tabs yet.");
+
+        ExtraTab? gone = null;
+        foreach (var tab in config.ExtraTabs)
+        {
+            var name = tab.Name;
+            ImGui.SetNextItemWidth(S(160));
+            if (ImGui.InputText($"##tab{tab.Id}", ref name, 40) && name.Trim().Length > 0)
+            {
+                tab.Name = name;
+                unsaved = true;
+            }
+
+            ImGui.SameLine();
+            if (Theme.SmallButton($"Delete##tab{tab.Id}"))
+                gone = tab;
+        }
+
+        if (gone != null)
+        {
+            config.ExtraTabs.Remove(gone);
+            unsaved = true;
+        }
+
+        ImGui.BeginDisabled();
+        if (Theme.SmallButton("Add tab##settingstab"))
+        {
+            config.ExtraTabs.Add(new ExtraTab { Id = System.Guid.NewGuid().ToString("N")[..8], Name = $"Tab {config.ExtraTabs.Count + 1}" });
+            unsaved = true;
+        }
+        ImGui.EndDisabled();
     }
 
     private void DrawMap()
@@ -670,7 +816,7 @@ public sealed class SettingsWindow : IDisposable
         Check("Show ticked entries on the minimap", config.ShowOnMinimap, v => config.ShowOnMinimap = v);
         Check("Respawn timers (map, list and panel)", config.ShowRespawnRing, v => config.ShowRespawnRing = v);
         Check("Draw the route you're travelling", config.ShowRoute, v => config.ShowRoute = v);
-        Check("Mark aether currents you haven't got yet", config.AutoTickAether, v => config.AutoTickAether = v);
+        Check("Mark crystals and currents you haven't got yet", config.AutoTickAether, v => config.AutoTickAether = v);
         Check("Show FATE monsters", config.ShowAllMonsters, v => config.ShowAllMonsters = v);
     }
 
@@ -708,24 +854,27 @@ public sealed class SettingsWindow : IDisposable
 
     private void DrawPanel()
     {
-        Check("Show the panel on the map", config.ShowStatusPanel, v => config.ShowStatusPanel = v);
+        Check("Show Lantern on the map", config.ShowStatusPanel, v => config.ShowStatusPanel = v);
         if (!config.ShowStatusPanel)
         {
             Note("Its buttons show in the list instead.");
             return;
         }
 
+        Note("What it lists (also in its right-click menu, under Show):");
+        PanelShows?.Invoke();
+
         var corner = (int)config.StatusCorner;
-        if (Choice("Corner", ref corner, "Upper left\0Upper right\0Lower right\0Lower left\0"))
+        if (Choice("Corner of the map", ref corner, "Upper left\0Upper right\0Lower right\0Lower left\0"))
         {
             config.StatusCorner = (MapCorner)corner;
             Save();
         }
 
-        Number("Menu width", config.StatusWidth, 140, 500, "%d", v => config.StatusWidth = v);
-        Number("Menu text size", config.StatusTextSize, 70, 200, "%d%%", v => config.StatusTextSize = v);
+        Number("Menu width", config.StatusWidth, 140, 500, "%d", new Configuration().StatusWidth, v => config.StatusWidth = v);
+        Number("Menu text size", config.StatusTextSize, 70, 200, "%d%%", new Configuration().StatusTextSize, v => config.StatusTextSize = v);
         Check("Show the farm goal and session", config.StatusExpanded, v => config.StatusExpanded = v);
-        if (Theme.Button("Reset panel colours"))
+        if (Theme.Button("Reset menu colours"))
         {
             config.StatusBack = config.StatusText = config.StatusAccent = null;
             config.PanelEdge = config.TextEdge = config.TimerEdge = null;
@@ -733,16 +882,15 @@ public sealed class SettingsWindow : IDisposable
             Save();
         }
 
-        Note("Right-click the panel to change its colours.");
+        Note("Right-click Lantern on the map to change its colours.");
     }
 
     private void DrawTravel()
     {
         Check("Mount up for longer trips", config.UseMount, v => config.UseMount = v);
         if (config.UseMount)
-            Number("Ride trips longer than", config.MountDistance, 0, 500, "%d yalms", v => config.MountDistance = v);
+            Number("Ride trips longer than", config.MountDistance, 0, 500, "%d yalms", new Configuration().MountDistance, v => config.MountDistance = v);
 
-        Check("Stop Farm and Gather when your bags are full", config.StopWhenBagsFull, v => config.StopWhenBagsFull = v);
     }
 
     /// <summary>The fighting classes there is a gearset for.</summary>
@@ -783,24 +931,136 @@ public sealed class SettingsWindow : IDisposable
             Field("Command to turn it off", "##combatstop", config.CombatStopCommand, v => config.CombatStopCommand = v);
         }
 
-        Number("Rest below this health", config.LowHealth, 0, 90, config.LowHealth == 0 ? "Off" : "%d%%", v => config.LowHealth = v);
+        Number("Rest below this health", config.LowHealth, 0, 90, config.LowHealth == 0 ? "Off" : "%d%%", new Configuration().LowHealth, v => config.LowHealth = v);
         Note("Farm stops pulling new monsters until you recover. It still fights back.");
     }
 
     private void DrawHunting()
     {
-        Number("Chase distance", config.ChaseDistance, 15, 100, "%d yalms", v => config.ChaseDistance = v);
-        Number("Look around empty camps", config.LookSeconds, 0, 20, "up to %d s", v => config.LookSeconds = v);
-        Number("Kills per favourite", config.FavouriteKills, 1, 999, "%d", v => config.FavouriteKills = v);
-        Number("Monster dot returns after", config.RespawnSeconds, 15, 600, "%d s", v => config.RespawnSeconds = v);
-        Number("Hunt mark dot returns after", config.HuntRespawnMinutes, 1, 60, "%d min", v => config.HuntRespawnMinutes = v);
-        Note("The game doesn't report respawn times, so these are your estimate. Ctrl-click a bar to type a number.");
+        Number("Chase distance", config.ChaseDistance, 15, 100, "%d yalms", new Configuration().ChaseDistance, v => config.ChaseDistance = v);
+        Number("Look around empty camps", config.LookSeconds, 0, 20, "up to %d s", new Configuration().LookSeconds, v => config.LookSeconds = v);
+        Number("Kills per favourite", config.FavouriteKills, 1, 999, "%d", new Configuration().FavouriteKills, v => config.FavouriteKills = v);
+        Number("Untimed monster dot returns after", config.RespawnSeconds, 15, 600, "%d s", new Configuration().RespawnSeconds, v => config.RespawnSeconds = v);
+        Note("Lantern times each monster when you stay near where it died, and shows a countdown once it has. Hunt marks go by their rank.");
+    }
+
+    private static readonly (uint Icon, string Name)[] FateKinds =
+    {
+        (60501, "Slay"), (60502, "Boss"), (60503, "Pick up"), (60504, "Defend"), (60505, "Escort"),
+    };
+
+    private void DrawFates()
+    {
+        Note("When chaining, take on:");
+        foreach (var (icon, name) in FateKinds)
+        {
+            Check($"{name} FATEs", !config.SkipFateKinds.Contains(icon), on =>
+            {
+                if (on)
+                    config.SkipFateKinds.Remove(icon);
+                else
+                    config.SkipFateKinds.Add(icon);
+            });
+        }
+
+        Check("Bonus experience FATEs first", config.PreferBonusFates, v => config.PreferBonusFates = v);
+        Check("Go back to where you started while waiting", config.ReturnWhenWaiting, v => config.ReturnWhenWaiting = v);
+        Number("Stop at level", config.StopAtLevel, 0, 100, config.StopAtLevel == 0 ? "Off" : "%d", new Configuration().StopAtLevel, v => config.StopAtLevel = v);
+        Number("Stop after FATEs", config.StopAfterFates, 0, 200, config.StopAfterFates == 0 ? "Off" : "%d", new Configuration().StopAfterFates, v => config.StopAfterFates = v);
+        Number("Stop after", config.StopAfterMinutes, 0, 480, config.StopAfterMinutes == 0 ? "Off" : "%d min", new Configuration().StopAfterMinutes, v => config.StopAfterMinutes = v);
+        Number("Stop at gemstones held", config.StopAtGems, 0, 1500, config.StopAtGems == 0 ? "Off" : "%d", new Configuration().StopAtGems, v => config.StopAtGems = v);
+        if (config.SkipFateNames.Count > 0)
+            Note("Skipped by name (click to take back):");
+        foreach (var name in config.SkipFateNames.ToList())
+        {
+            if (!ImGui.Selectable($"{name}##skip"))
+                continue;
+
+            config.SkipFateNames.Remove(name);
+            Save();
+        }
+    }
+
+    /// <summary>Settings codes and the bug report; set up by the plugin.</summary>
+    public Extras? Extras { get; set; }
+    private string code = string.Empty;
+    private string shareNote = string.Empty;
+
+    private void DrawHistory()
+    {
+        if (config.RunHistory.Count == 0)
+            Note("No finished runs yet. Runs over 10 seconds are kept.");
+        foreach (var run in config.RunHistory)
+            ImGui.TextWrapped($"{run.At:ddd HH:mm}  {run.Summary}");
+    }
+
+    private void DrawShare()
+    {
+        if (Extras == null)
+            return;
+
+        if (Theme.Button("Copy settings code"))
+        {
+            ImGui.SetClipboardText(Extras.Export());
+            shareNote = "Copied. Chat commands and your webhook are left out.";
+        }
+
+        ImGui.InputTextWithHint("##settingscode", "Paste a settings code", ref code, 100_000);
+        if (Theme.Button("Import (replaces your settings)") && code.Length > 0)
+        {
+            shareNote = Extras.Import(code);
+            code = string.Empty;
+        }
+
+        ImGui.Spacing();
+        if (Theme.Button("Copy bug report"))
+        {
+            ImGui.SetClipboardText(Extras.Report());
+            shareNote = "Copied Lantern's recent log lines. Read them over before you post them.";
+        }
+
+        if (shareNote.Length > 0)
+            ImGui.TextWrapped(shareNote);
+    }
+
+    /// <summary>Draws the sky card's options; the sidebar owns them.</summary>
+    public Action? SkyCardOptions { get; set; }
+    public Action? PanelShows { get; set; }
+
+    /// <summary>Draws the alarms; the sidebar owns them.</summary>
+    public Action? Alarms { get; set; }
+
+    private void DrawCare()
+    {
+        Check("Stop Farm and Gather when your bags are full", config.StopWhenBagsFull, v => config.StopWhenBagsFull = v);
+        Number("Stop when gear falls below", config.GearStopPercent, 0, 90, config.GearStopPercent == 0 ? "Off" : "%d%%", new Configuration().GearStopPercent, v => config.GearStopPercent = v);
+        var food = (int)config.FoodItem;
+        ImGui.TextColored(Theme.Muted, "Food to eat during runs (item id, 0 is none)");
+        if (ImGui.InputInt("##food", ref food))
+        {
+            config.FoodItem = (uint)Math.Max(food, 0);
+            unsaved = true;
+        }
+
+        if (config.FoodItem != 0)
+            Note(FoodName?.Invoke(config.FoodItem) ?? string.Empty);
+    }
+
+    /// <summary>An item's name; set up by the plugin.</summary>
+    public System.Func<uint, string>? FoodName { get; set; }
+
+    private void DrawRunAlerts()
+    {
+        Check("Sound when a run ends or gets stuck", config.RunSound, v => config.RunSound = v);
+        Check("Sound when someone sends you a tell", config.TellSound, v => config.TellSound = v);
+        Field("Discord webhook for finished runs", "##webhook", config.DiscordWebhook, v => config.DiscordWebhook = v);
+        Note("Paste your own webhook. It is kept on this computer and left out of settings codes.");
     }
 
     private void DrawGathering()
     {
-        Number("Starting amount", config.GatherAmount, 1, 999, "%d", v => config.GatherAmount = v);
-        Number("Give up after", config.GatherMisses, 2, 30, "%d nodes", v => config.GatherMisses = v);
+        Number("Starting amount", config.GatherAmount, 1, 999, "%d", new Configuration().GatherAmount, v => config.GatherAmount = v);
+        Number("Give up after", config.GatherMisses, 2, 30, "%d nodes", new Configuration().GatherMisses, v => config.GatherMisses = v);
         Note("Gather gives up after this many nodes in a row without the item you picked.");
     }
 
@@ -812,7 +1072,7 @@ public sealed class SettingsWindow : IDisposable
             v => config.RememberPluginState = v);
         if (config.AutoTogglePlugins)
         {
-            Number("Finished after doing nothing for", config.AutoToggleIdleMinutes, 1, 30, "%d min", v => config.AutoToggleIdleMinutes = v);
+            Number("Finished after doing nothing for", config.AutoToggleIdleMinutes, 1, 30, "%d min", new Configuration().AutoToggleIdleMinutes, v => config.AutoToggleIdleMinutes = v);
             Note(config.RememberPluginState
                 ? "A plugin that was off is turned on for the job, then off again when you press Stop, start another job, "
                   + "or it sits idle that long. One that was already on is never turned off."
@@ -823,8 +1083,52 @@ public sealed class SettingsWindow : IDisposable
         Order("Gathering", Handoff.Gathering, config.GatherOrder, config.GatherCommand, v => config.GatherCommand = v);
         Order("Hunting (Farm)", Handoff.Hunting, config.HuntOrder, config.HuntCommand, v => config.HuntCommand = v);
         Order("Fishing", Handoff.Fishing, config.FishOrder, config.FishCommand, v => config.FishCommand = v);
+        DrawQuestChoice();
         Note("Choices are tried from the top. The next one is used if a plugin isn't loaded, doesn't know the command, "
              + "or your character hasn't started within 15 seconds. /lantern stop stops it. The favourites queue always uses Lantern.");
+    }
+
+    private static readonly (string Id, string Label)[] QuestChoices =
+    {
+        ("questionable", "Questionable"), ("custom", "Custom command"), ("", "Nothing: only walk me there"),
+    };
+
+    private void DrawQuestChoice()
+    {
+        ImGui.TextColored(Theme.AccentText, "Quests to be done with");
+        var chosen = QuestChoices.FirstOrDefault(c => c.Id == config.QuestPlugin).Label ?? QuestChoices[0].Label;
+        ImGui.SetNextItemWidth(-1f);
+        if (Chevrons.BeginCombo("##questplugin", chosen))
+        {
+            foreach (var (id, label) in QuestChoices)
+            {
+                if (!ImGui.Selectable(label, id == config.QuestPlugin))
+                    continue;
+
+                config.QuestPlugin = id;
+                log.Information("[Settings] Quests done with: {0}.", label);
+                Save();
+            }
+
+            ImGui.EndCombo();
+        }
+
+        if (config.QuestPlugin == "questionable"
+            && !Plugin.PluginInterface.InstalledPlugins.Any(p => p.InternalName == "Questionable" && p.IsLoaded))
+            Note("Questionable isn't loaded, so there's no play button until it is.");
+
+        if (config.QuestPlugin != "custom")
+            return;
+
+        var command = config.QuestCommand;
+        ImGui.SetNextItemWidth(-1f);
+        if (ImGui.InputTextWithHint("##questcommand", "/command {quest}", ref command, 128))
+        {
+            config.QuestCommand = command;
+            Save();
+        }
+
+        Note("{quest} becomes the quest's name.");
     }
 
     private void Order(string label, HandoffTarget[] targets, List<string> order, string command, System.Action<string> setCommand)
@@ -835,7 +1139,7 @@ public sealed class SettingsWindow : IDisposable
             ? "Will-o-Lantern does it"
             : string.Join(", then ", order.Select(id => Handoff.Find(targets, id).Label));
         ImGui.SetNextItemWidth(-1f);
-        if (ImGui.BeginCombo($"##order{label}", preview, ImGuiComboFlags.HeightLargest))
+        if (Chevrons.BeginCombo($"##order{label}", preview, ImGuiComboFlags.HeightLargest))
         {
             var side = ImGui.GetFrameHeight();
             for (var i = 0; i < order.Count; i++)
@@ -929,9 +1233,25 @@ public sealed class SettingsWindow : IDisposable
 
     private void DrawAlerts()
     {
-        Check("Text alert (chat line and pop-up)", config.HuntAlertText, v => config.HuntAlertText = v);
-        Check("Sound alert", config.HuntAlertSound, v => config.HuntAlertSound = v);
-        Note("For marks that are loaded near you.");
+        ImGui.TextColored(Theme.AccentText, "A rank");
+        Check("Text alert (chat line and pop-up)##a", config.HuntAlertText, v =>
+        {
+            // S keeps what it had, now that the two are apart.
+            config.HuntSText ??= config.HuntAlertText;
+            config.HuntAlertText = v;
+        });
+        Check("Sound alert##a", config.HuntAlertSound, v =>
+        {
+            config.HuntSSound ??= config.HuntAlertSound;
+            config.HuntAlertSound = v;
+        });
+        ImGui.TextColored(Theme.AccentText, "S rank");
+        Check("Text alert (chat line and pop-up)##s", config.HuntSText ?? config.HuntAlertText, v => config.HuntSText = v);
+        Check("Sound alert##s", config.HuntSSound ?? config.HuntAlertSound, v => config.HuntSSound = v);
+        ImGui.TextColored(Theme.AccentText, "FATEs");
+        Check("Text alert (chat line and pop-up)##fate", config.FateAlertText, v => config.FateAlertText = v);
+        Check("Sound alert##fate", config.FateAlertSound, v => config.FateAlertSound = v);
+        Note("For marks loaded near you, and FATEs appearing in your zone.");
     }
 
     /// <summary>Set once the alerts exist.</summary>
@@ -941,7 +1261,7 @@ public sealed class SettingsWindow : IDisposable
     {
         Check("Alert before a ticked timed fish or node comes up", config.TimedAlerts, v => config.TimedAlerts = v);
         Check("Play a sound too##timed", config.TimedAlertSound, v => config.TimedAlertSound = v);
-        Number("Warn this long before", config.AlertLeadMinutes, 1, 30, "%d min", v => config.AlertLeadMinutes = v);
+        Number("Warn this long before", config.AlertLeadMinutes, 1, 30, "%d min", new Configuration().AlertLeadMinutes, v => config.AlertLeadMinutes = v);
         if (config.Watched.Count == 0)
         {
             Note("Tick a timed fish, or an unspoiled, ephemeral or legendary item, in the lists and it shows here.");
@@ -969,6 +1289,15 @@ public sealed class SettingsWindow : IDisposable
 
     /// <summary>Set once these exist.</summary>
     public UpdateChecker? Updates { get; set; }
+    public Action? WhatsNew { get; set; }
+
+    /// <summary>Opens on the setup check, unfolded.</summary>
+    public void ShowSetup()
+    {
+        Open = true;
+        tab = 0;
+        config.CollapsedCards.Remove("setup");
+    }
     public Func<List<SetupCheck.Line>>? Setup { get; set; }
 
     private void DrawUpdates()
@@ -976,11 +1305,20 @@ public sealed class SettingsWindow : IDisposable
         ImGui.TextColored(Theme.Muted, $"Version {UpdateChecker.Shown}");
         Check("Check for updates when the plugin loads", config.CheckForUpdates, v => config.CheckForUpdates = v);
         Check("Also say so in chat when there is one", config.UpdateChatNotice, v => config.UpdateChatNotice = v);
+        Check("Show what's new after an update", config.ShowWhatsNew, v => config.ShowWhatsNew = v);
+        if (Theme.Button("What's new"))
+            WhatsNew?.Invoke();
+        ImGui.SameLine();
         if (Theme.Button("Check now") && Updates != null)
             _ = Updates.Check();
         ImGui.SameLine();
         if (Theme.Button("Open on GitHub"))
             Dalamud.Utility.Util.OpenLink(UpdateChecker.Repository);
+
+        Check("Offer Will-o-Patchwisp when updating", !config.SkipPatchwisp, v => config.SkipPatchwisp = !v);
+        Check("Show the + on the quickbar", config.QuickAdd, v => config.QuickAdd = v);
+        if (Updates != null)
+            Check("Test: pretend an update is available", Updates.Pretend, v => Updates.Pretend = v);
 
         if (Updates is { Status.Length: > 0 })
             Theme.Wrapped(Updates.Status, Theme.Text);
@@ -998,16 +1336,200 @@ public sealed class SettingsWindow : IDisposable
         if (System.Environment.TickCount64 - setupAt > 1000)
             (setupAt, setupLines) = (System.Environment.TickCount64, Setup());
 
-        foreach (var line in setupLines)
-        {
-            using (Plugin.PluginInterface.UiBuilder.IconFontHandle.Push())
-            {
-                ImGui.TextColored(line.Ok ? new Vector4(0.45f, 0.85f, 0.45f, 1f) : new Vector4(1f, 0.45f, 0.45f, 1f),
-                    (line.Ok ? FontAwesomeIcon.Check : FontAwesomeIcon.Times).ToIconString());
-            }
+        SetupHeading("Works either way");
+        PluginTiles(setupLines.Where(l => l.Plugin is "vnavmesh" or "WillOMuter"));
+        foreach (var line in setupLines.Where(l => l.Title == "Zone mesh"))
+            CheckRow(FontAwesomeIcon.Map, line.Ok ? "Zone mesh ready" : "Zone mesh still building", line.Ok, line.Detail);
 
-            ImGui.SameLine(0, S(8));
-            Theme.Wrapped($"{line.Title}: {line.Detail}", Theme.Text);
+        // Off means off: no automation plugins listed, and nothing about where to get them.
+        if (config.NoAutomation)
+            return;
+
+        SetupHeading("Automation");
+        // One tile each, even when a plugin does two jobs.
+        PluginTiles(setupLines.Where(l => l.Plugin.Length > 0 && l.Plugin is not ("vnavmesh" or "WillOMuter")));
+        Theme.Wrapped("Third-party plugins aren't checked by Dalamud. Add them at your own risk.", Theme.AccentText);
+
+        SetupHeading("Your character");
+        var gear = setupLines.Where(l => l.Title.EndsWith(" gearset")).ToList();
+        var missing = gear.Where(l => !l.Ok).Select(l => l.Title.Replace(" gearset", string.Empty)).ToList();
+        CheckRow(FontAwesomeIcon.Hammer, missing.Count == 0 ? "Miner, botanist and fisher gearsets" : $"No gearset: {string.Join(", ", missing)}",
+            missing.Count == 0, missing.Count == 0 ? "All saved." : "Lantern can't switch to a job without one.");
+        foreach (var line in setupLines.Where(l => l.Title == "Bags"))
+            CheckRow(FontAwesomeIcon.ShoppingBag, line.Ok ? "Bags have room" : "Bags are full", line.Ok, line.Detail);
+
+        // Anything else worth knowing: a combat choice with no plugin, or a run that stopped.
+        foreach (var line in setupLines.Where(l => l.Plugin.Length == 0 && l.Title is not ("Zone mesh" or "Bags") && !l.Title.EndsWith(" gearset")))
+            CheckRow(FontAwesomeIcon.InfoCircle, $"{line.Title}: {line.Detail}", line.Ok, line.Detail);
+    }
+
+    // Plugins that aren't in Dalamud's own list: the repository to add first, and where the source is.
+    // Anything not named here is in the default list.
+    private static readonly Dictionary<string, (string Repo, string Source)> ThirdParty = new()
+    {
+        ["WillOMuter"] = ("https://raw.githubusercontent.com/NeonGhostCinnamon/WillOPlugins/HEAD/repo.json", "https://github.com/NeonGhostCinnamon/WillOMuter"),
+        ["vnavmesh"] = ("https://puni.sh/api/repository/veyn", "https://github.com/awgil/ffxiv_navmesh"),
+        ["TextAdvance"] = ("https://raw.githubusercontent.com/NightmareXIV/MyDalamudPlugins/main/pluginmaster.json", "https://github.com/NightmareXIV/TextAdvance"),
+        ["RotationSolver"] = ("https://raw.githubusercontent.com/FFXIV-CombatReborn/CombatRebornRepo/main/pluginmaster.json", "https://github.com/FFXIV-CombatReborn/RotationSolverReborn"),
+        ["WrathCombo"] = ("https://love.puni.sh/ment.json", "https://github.com/PunishXIV/WrathCombo"),
+        ["BossMod"] = ("https://puni.sh/api/repository/veyn", "https://github.com/awgil/ffxiv_bossmod"),
+        ["BossModReborn"] = ("https://raw.githubusercontent.com/FFXIV-CombatReborn/CombatRebornRepo/main/pluginmaster.json", "https://github.com/FFXIV-CombatReborn/BossmodReborn"),
+        ["Henchman"] = ("https://puni.sh/api/repository/knightmore", "https://github.com/Knightmore/Henchman"),
+        ["WahTools"] = ("https://puni.sh/api/repository/wah", "https://git.wahapp.com/wah/WahTools"),
+        ["GatherBuddyReborn"] = ("https://raw.githubusercontent.com/FFXIV-CombatReborn/CombatRebornRepo/main/pluginmaster.json", "https://github.com/FFXIV-CombatReborn/GatherBuddyReborn"),
+        ["GatherChill"] = ("https://puni.sh/api/repository/ice", "https://github.com/LeontopodiumNivale14/Gather-Chill"),
+        ["Questionable"] = ("https://love.puni.sh/ment.json", "https://github.com/PunishXIV/Questionable"),
+        ["AutoHook"] = ("https://love.puni.sh/ment.json", "https://github.com/PunishXIV/AutoHook"),
+    };
+
+    // Under a plugin you don't have: its repository to copy, and its source.
+    private static void RepoLines(string plugin)
+    {
+        if (!ThirdParty.TryGetValue(plugin, out var from))
+            return;
+
+        ImGui.Indent(S(32));
+        Theme.Wrapped($"Repository: {from.Repo}", Theme.Muted);
+        if (Theme.SmallButton($"Copy repository##{plugin}"))
+            ImGui.SetClipboardText(from.Repo);
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip("Paste it in /xlsettings, Experimental, Custom Plugin Repositories");
+        ImGui.SameLine();
+        if (Theme.SmallButton($"Source code##{plugin}"))
+            Dalamud.Utility.Util.OpenLink(from.Source);
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip(from.Source);
+        ImGui.Unindent(S(32));
+    }
+
+    private static void SetupHeading(string text)
+    {
+        ImGui.Spacing();
+        ImGui.TextColored(Theme.Muted, text);
+    }
+
+    // A rounded row with an icon and a name; returns where it is so something can go at its right end.
+    private (Vector2 From, Vector2 To, bool Hovered) SetupRow(string id, FontAwesomeIcon icon, string name, float taken)
+    {
+        var pad = S(8);
+        var width = ImGui.GetContentRegionAvail().X;
+        var from = ImGui.GetCursorScreenPos();
+        var textWide = width - (pad * 2f) - S(24) - taken;
+        var high = ImGui.CalcTextSize(name, false, textWide).Y + S(8);
+        ImGui.InvisibleButton(id, new Vector2(width, high));
+        var hovered = ImGui.IsItemHovered();
+        var after = ImGui.GetCursorScreenPos();
+        var to = from + new Vector2(width, high);
+        ImGui.GetWindowDrawList().AddRectFilled(from, to, ImGui.GetColorU32(hovered ? Theme.GlassHover : Theme.Glass), S(7));
+
+        using (Plugin.PluginInterface.UiBuilder.IconFontHandle.Push())
+        {
+            ImGui.SetCursorScreenPos(from + new Vector2(pad, S(4)));
+            ImGui.TextColored(Theme.AccentText, icon.ToIconString());
+        }
+
+        ImGui.SetCursorScreenPos(from + new Vector2(pad + S(24), S(4)));
+        ImGui.PushTextWrapPos(ImGui.GetCursorPosX() + textWide);
+        ImGui.TextUnformatted(name);
+        ImGui.PopTextWrapPos();
+        ImGui.SetCursorScreenPos(after);
+        return (from, to, hovered);
+    }
+
+    private void CheckRow(FontAwesomeIcon icon, string name, bool ok, string detail)
+    {
+        var row = SetupRow($"##check{name}", icon, name, S(24));
+        var after = ImGui.GetCursorScreenPos();
+        using (Plugin.PluginInterface.UiBuilder.IconFontHandle.Push())
+        {
+            ImGui.SetCursorScreenPos(new Vector2(row.To.X - S(24), row.From.Y + S(4)));
+            ImGui.TextColored(ok ? new Vector4(0.45f, 0.85f, 0.45f, 1f) : new Vector4(1f, 0.45f, 0.45f, 1f),
+                (ok ? FontAwesomeIcon.Check : FontAwesomeIcon.Times).ToIconString());
+        }
+
+        ImGui.SetCursorScreenPos(after);
+        if (row.Hovered)
+            ImGui.SetTooltip(detail);
+    }
+
+    private static string PluginJob(SetupCheck.Line line) => line.Plugin switch
+    {
+        "vnavmesh" => "Walks you there",
+        "WillOMuter" => "Muting from the player menu",
+        _ => line.Title switch
+        {
+            "Combat plugin" => "Uses your skills",
+            "TextAdvance" => "Talks and hands in",
+            "Gathering hand-off" => "Gathering",
+            "Fishing hand-off" => "Fishing",
+            "Hunting hand-off" => "Hunting",
+            "Henchman (hunt bills and log)" => "Hunt bills and log",
+            _ => "Quests",
+        },
+    };
+
+    // Two to a row: the plugin, what it's for, and where it stands. Clicking opens it in Dalamud's plugin installer.
+    private void PluginTiles(IEnumerable<SetupCheck.Line> lines)
+    {
+        var plugins = lines.GroupBy(l => l.Plugin).Select(g => g.FirstOrDefault(l => !l.Ok) is { Title: not null } bad ? bad : g.First()).ToList();
+        var gap = S(6);
+        var pad = S(8);
+        var width = (ImGui.GetContentRegionAvail().X - gap) / 2f;
+        var line = ImGui.GetTextLineHeight();
+        var high = (line * 3f) + (pad * 2f) + S(4);
+        var missing = new List<(string Plugin, string Name)>();
+        for (var i = 0; i < plugins.Count; i++)
+        {
+            var plugin = plugins[i];
+            var copy = Plugin.PluginInterface.InstalledPlugins.FirstOrDefault(p => p.InternalName == plugin.Plugin);
+            var installed = copy != null;
+            var on = PluginSwitch.Loaded(plugin.Plugin);
+            var said = on ? "On" : !installed ? "Get" : plugin.Ok ? "When needed" : "Off";
+            var colour = on ? new Vector4(0.45f, 0.85f, 0.45f, 1f) : plugin.Ok && installed ? Theme.Muted : Theme.AccentText;
+            var name = copy?.Name ?? plugin.Plugin;
+            if (!installed)
+                missing.Add((plugin.Plugin, name));
+
+            if (i % 2 == 1)
+                ImGui.SameLine(0f, gap);
+            var from = ImGui.GetCursorScreenPos();
+            var to = from + new Vector2(width, high);
+            ImGui.InvisibleButton($"##plugin{plugin.Plugin}", new Vector2(width, high));
+            var hovered = ImGui.IsItemHovered();
+
+            var draw = ImGui.GetWindowDrawList();
+            draw.AddRectFilled(from, to, ImGui.GetColorU32(hovered ? Theme.GlassHover : Theme.Glass), S(8));
+            if (!on && !(plugin.Ok && installed))
+                draw.AddRect(from, to, ImGui.GetColorU32(colour with { W = 0.7f }), S(8), ImDrawFlags.None, S(1));
+            // Long names are cut at the tile's edge; the tooltip has them whole.
+            draw.PushClipRect(from, to - new Vector2(pad, 0f), true);
+            var at = from + new Vector2(pad, pad);
+            draw.AddText(at, ImGui.GetColorU32(ImGuiCol.Text), name);
+            draw.AddText(at + new Vector2(0f, line + S(2)), ImGui.GetColorU32(Theme.Muted), PluginJob(plugin));
+            var dot = at + new Vector2(S(4), (line * 2.5f) + S(4));
+            draw.AddCircleFilled(dot, S(4), ImGui.GetColorU32(colour));
+            draw.AddText(dot + new Vector2(S(10), -line / 2f), ImGui.GetColorU32(colour), said);
+            draw.PopClipRect();
+
+            if (!hovered)
+                continue;
+
+            ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
+            ImGui.SetTooltip($"{name}\n{plugin.Title}: {plugin.Detail}\nClick to {(installed ? "see it in" : "find it in")} the plugin installer"
+                + (installed ? ThirdParty.TryGetValue(plugin.Plugin, out var source) ? $"\nFrom {source.Source}" : string.Empty : "\nIf it isn't listed, add its repository first"));
+            if (ImGui.IsMouseClicked(ImGuiMouseButton.Left))
+            {
+                Plugin.PluginInterface.OpenPluginInstallerTo(
+                    installed ? Dalamud.Interface.PluginInstallerOpenKind.InstalledPlugins : Dalamud.Interface.PluginInstallerOpenKind.AllPlugins,
+                    name);
+            }
+        }
+
+        // Where to get the ones that aren't listed by default.
+        foreach (var (plugin, name) in missing.Where(m => ThirdParty.ContainsKey(m.Plugin)))
+        {
+            ImGui.TextUnformatted(name);
+            RepoLines(plugin);
         }
     }
 
@@ -1032,24 +1554,33 @@ public sealed class SettingsWindow : IDisposable
     // Labels sit above their controls, so nothing is cut off at the card's right edge.
     private static bool Choice(string label, ref int value, string options)
     {
-        ImGui.TextColored(Theme.Muted, label);
-        return ImGui.Combo($"##{label}", ref value, options);
+        ImGui.TextColored(Found(label) ? Theme.Pink : Theme.Muted, label);
+        var over = ImGui.IsItemHovered();
+        var changed = Chevrons.Combo($"##{label}", ref value, options);
+        SettingsTips.Show(label, over || ImGui.IsItemHovered());
+        return changed;
     }
 
     private void Field(string label, string id, string value, System.Action<string> set)
     {
-        ImGui.TextColored(Theme.Muted, label);
-        if (ImGui.InputText(id, ref value, 300))
+        ImGui.TextColored(Found(label) ? Theme.Pink : Theme.Muted, label);
+        var over = ImGui.IsItemHovered();
+        var changed = ImGui.InputText(id, ref value, 300);
+        SettingsTips.Show(label, over || ImGui.IsItemHovered());
+        if (changed)
         {
             set(value.Trim());
             unsaved = true;
         }
     }
 
-    private void Number(string label, int value, int min, int max, string format, System.Action<int> set)
+    private void Number(string label, int value, int min, int max, string format, int usual, System.Action<int> set)
     {
-        ImGui.TextColored(Theme.Muted, label);
-        if (!ImGui.SliderInt($"##{label}", ref value, min, max, format))
+        ImGui.TextColored(Found(label) ? Theme.Pink : Theme.Muted, label);
+        var over = ImGui.IsItemHovered();
+        var changed = Sliders.Int($"##{label}", ref value, min, max, format, ImGui.CalcItemWidth(), out _, usual);
+        SettingsTips.Show(label, over || ImGui.IsItemHovered());
+        if (!changed)
             return;
 
         set(Math.Clamp(value, min, max));
@@ -1067,7 +1598,10 @@ public sealed class SettingsWindow : IDisposable
         ImGui.SameLine(0, S(8));
         ImGui.AlignTextToFramePadding();
         // Anything after ## only tells switches with the same words apart.
-        ImGui.TextUnformatted(label.Split("##")[0]);
+        if (Found(label))
+            ImGui.TextColored(Theme.Pink, label.Split("##")[0]);
+        else
+            ImGui.TextUnformatted(label.Split("##")[0]);
         clicked |= ImGui.IsItemClicked();
         hovered |= ImGui.IsItemHovered();
 
@@ -1079,6 +1613,7 @@ public sealed class SettingsWindow : IDisposable
         draw.AddCircleFilled(knob, (height / 2f) - S(3), ImGui.GetColorU32(value ? Theme.OnPink : Theme.Text), 20);
         if (hovered)
             ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
+        SettingsTips.Show(label, hovered);
         if (!clicked)
             return;
 

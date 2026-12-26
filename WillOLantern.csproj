@@ -4,7 +4,7 @@
     <Copyright>Copyright (C) 2026 NeonGhostCinnamon</Copyright>
     <AssemblyName>WillOLantern</AssemblyName>
     <RootNamespace>WillOLantern</RootNamespace>
-    <Version>0.1.0</Version>
+    <Version>0.1.3</Version>
     <TargetFramework>net10.0-windows</TargetFramework>
     <Platforms>x64</Platforms>
     <Nullable>enable</Nullable>
@@ -24,9 +24,13 @@
     <!-- The licences travel with the built plugin. -->
     <Content Include="Nunito-Black.ttf;Nunito-OFL.txt" CopyToOutputDirectory="PreserveNewest" />
     <!-- Dalamud shows images\icon.png beside the DLL in the plugin list. -->
-    <Content Include="images\icon.png;images\discord.png" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="images\icon.png;images\discord.png;images\banner.png" CopyToOutputDirectory="PreserveNewest" />
     <!-- A second copy for the settings header: packaging leaves images\icon.png out of the zip. -->
     <Content Include="images\icon.png" Link="images\logo.png" CopyToOutputDirectory="PreserveNewest" />
     <None Include="LICENSE.md;THIRD-PARTY-NOTICES.md;licenses\*" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="src\SelfSprites.txt" LogicalName="SelfSprites.txt" />
+  </ItemGroup>
+
 </Project>

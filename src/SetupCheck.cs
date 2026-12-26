@@ -7,13 +7,14 @@ namespace MapSidebar;
 /// <summary>What Farm, Gather and Fish need, and which of it is missing.</summary>
 public static class SetupCheck
 {
-    public readonly record struct Line(bool Ok, string Title, string Detail);
+    /// <summary>Plugin is the internal name of the plugin a line is about, so it can be switched from the list.</summary>
+    public readonly record struct Line(bool Ok, string Title, string Detail, string Plugin = "");
 
     public static List<Line> Run(Configuration config, Navigation navigation, Farm farm, Gather gather)
     {
         var lines = new List<Line>();
         var vnav = PluginSwitch.Loaded("vnavmesh");
-        lines.Add(new(vnav, "vnavmesh", vnav ? "Loaded." : "Not loaded. Nothing can move you without it."));
+        lines.Add(new(vnav, "vnavmesh", vnav ? "Loaded." : "Not loaded. Nothing can move you without it.", "vnavmesh"));
         if (vnav)
         {
             var ready = navigation.Ready;
@@ -24,12 +25,32 @@ public static class SetupCheck
         {
             var combat = CombatBridge.IsLoaded(Plugin.PluginInterface, config.Combat);
             lines.Add(new(combat, "Combat plugin", combat ? $"{config.Combat} is loaded."
-                : $"{config.Combat} isn't loaded, so Farm won't use your skills. Pick another under Farming."));
+                : $"{config.Combat} isn't loaded, so Farm won't use your skills. Pick another under Farming.",
+                config.Combat switch { CombatPlugin.RotationSolver => "RotationSolver", CombatPlugin.BossMod => PluginSwitch.Installed("BossModReborn") ? "BossModReborn" : "BossMod", _ => "WrathCombo" }));
         }
         else
         {
             lines.Add(new(true, "Combat plugin", $"Set to {config.Combat}."));
         }
+
+        var talker = PluginSwitch.Loaded("TextAdvance");
+        lines.Add(new(talker, "TextAdvance", talker ? "Loaded."
+            : "Not loaded. FATEs that need talking or hand-ins won't get them done.", "TextAdvance"));
+
+        // Only needed for the hunt bill and hunting log buttons, which fall back to Lantern's own lists without it.
+        var henchman = PluginSwitch.Loaded("Henchman");
+        var hasHenchman = PluginSwitch.Installed("Henchman");
+        lines.Add(new(henchman || !hasHenchman || config.AutoTogglePlugins, "Henchman (hunt bills and log)", henchman ? "Loaded."
+            : !hasHenchman ? "Not installed; it's optional. Lantern lists the marks for you to farm."
+            : config.AutoTogglePlugins ? "Off, and will be turned on when needed." : "Installed but off.", "Henchman"));
+
+        var asker = PluginSwitch.Loaded("Questionable");
+        lines.Add(new(true, "Questionable (quests)", asker ? "Loaded."
+            : "Optional. Lantern only walks you to a quest without it.", "Questionable"));
+
+        var muter = PluginSwitch.Loaded("WillOMuter") || PluginSwitch.Loaded("WillOMuterTest");
+        lines.Add(new(true, "Will-o-Muter (muting)", muter ? "Loaded."
+            : "Optional. Adds muting to the player menu.", "WillOMuter"));
 
         foreach (var (job, name) in new[] { (16u, "Miner"), (17u, "Botanist"), (18u, "Fisher") })
         {
@@ -53,7 +74,7 @@ public static class SetupCheck
                 var installed = PluginSwitch.Installed(target.Plugin);
                 var ok = loaded || (installed && config.AutoTogglePlugins);
                 lines.Add(new(ok, label, loaded ? $"{target.Label} is loaded." : !installed ? $"{target.Label} isn't installed."
-                    : ok ? $"{target.Label} is off and will be turned on when needed." : $"{target.Label} is installed but off."));
+                    : ok ? $"{target.Label} is off and will be turned on when needed." : $"{target.Label} is installed but off.", target.Plugin));
             }
         }
 

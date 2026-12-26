@@ -7,13 +7,15 @@ using Lumina.Excel.Sheets;
 namespace MapSidebar;
 
 /// <summary>What an NPC sells and whether they play Triple Triad, from the game files.</summary>
-public sealed record NpcRole(bool SellsForGil, bool Exchanges, List<string> Sells, uint CardPlayer)
+public sealed record NpcRole(bool SellsForGil, bool Exchanges, List<string> Sells, uint CardPlayer, bool Repairs)
 {
     public bool IsVendor => SellsForGil || Exchanges;
 }
 
 public static class NpcRoles
 {
+    private const uint RepairEntry = 720915;
+
     private static readonly Dictionary<uint, NpcRole> cache = new();
 
     public static NpcRole Of(uint id, IDataManager data)
@@ -24,6 +26,7 @@ public static class NpcRoles
         var gil = false;
         var exchange = false;
         uint card = 0;
+        var repairs = false;
         var sells = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
 
         void Sell(uint itemId)
@@ -38,6 +41,10 @@ public static class NpcRoles
         {
             if (entry.RowId == 0 || depth > 3)
                 return;
+
+            // The game gives every mender this same entry.
+            if (entry.RowId == RepairEntry)
+                repairs = true;
 
             if (entry.Is<GilShop>())
             {
@@ -89,6 +96,6 @@ public static class NpcRoles
                 Visit(entry, 0);
         }
 
-        return cache[id] = new NpcRole(gil, exchange, sells.ToList(), card);
+        return cache[id] = new NpcRole(gil, exchange, sells.ToList(), card, repairs);
     }
 }

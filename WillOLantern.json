@@ -1,8 +1,8 @@
 {
   "Author": "NeonGhostCinnamon",
   "Name": "Will-o-Lantern",
-  "Punchline": "Browse and highlight NPCs, monsters, FATEs, aethercurrents and more on the map.",
-  "Description": "Puts a list beside the world map: NPCs, monsters, hunt marks, FATEs, aether currents, gathering and fishing spots. Tick what you want to mark it on the map, then go there, farm, gather or fish.",
+  "Punchline": "Browse and highlight NPCs, quests, monsters, FATEs and more on the map.",
+  "Description": "Puts a list beside the world map: NPCs, quests, monsters, hunt marks, FATEs, aether crystals and currents, gathering and fishing spots. Tick what you want to mark it on the map. Includes a sky card with timers and a pixel version of your character. Automation is optional, off by default, and at your own risk.",
   "InternalName": "WillOLantern",
   "AssemblyVersion": "0.1.0",
   "ApplicableVersion": "any",

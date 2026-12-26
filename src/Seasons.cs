@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Numerics;
 using Dalamud.Bindings.ImGui;
@@ -27,7 +27,12 @@ public enum SeasonChoice
 /// </summary>
 public static class Seasons
 {
-    public static bool Decorated { get; set; } = true;
+    public static bool SeasonsOn { get; set; } = true;
+    public static bool HolidaysOn { get; set; } = true;
+    public static bool Decorated => SeasonsOn || HolidaysOn;
+
+    // Switched on as its kind (season or holiday), and not taken out of the list.
+    private static bool Allowed(SeasonChoice season) => !Off.Contains(season) && (Holiday(season) ? HolidaysOn : SeasonsOn);
 
     /// <summary>How fast the items move, in percent, and the range of their sizes.</summary>
     public static int Speed { get; set; } = 15;
@@ -53,6 +58,9 @@ public static class Seasons
     // One of your own comes before the built-in ones while its time lasts.
     private static CustomHoliday? OwnNow()
     {
+        if (!HolidaysOn)
+            return null;
+
         var kept = Own.Find(h => h.Id == Kept);
         if (kept != null || Choice != SeasonChoice.Automatic)
             return kept;
@@ -82,23 +90,23 @@ public static class Seasons
         _ => season.ToString(),
     };
 
-    public static SeasonChoice Current => Choice != SeasonChoice.Automatic && !Off.Contains(Choice) ? Choice : On(DateTime.Today);
+    public static SeasonChoice Current => Choice != SeasonChoice.Automatic && Allowed(Choice) ? Choice : On(DateTime.Today);
 
     public static SeasonChoice On(DateTime day)
     {
         var date = (day.Month, day.Day);
-        if (date is (12, 31) or (1, <= 2) && !Off.Contains(SeasonChoice.NewYear))
+        if (date is (12, 31) or (1, <= 2) && Allowed(SeasonChoice.NewYear))
             return SeasonChoice.NewYear;
-        if (date is (12, <= 26) && !Off.Contains(SeasonChoice.Christmas))
+        if (date is (12, <= 26) && Allowed(SeasonChoice.Christmas))
             return SeasonChoice.Christmas;
-        if (date is (10, >= 24) && !Off.Contains(SeasonChoice.Halloween))
+        if (date is (10, >= 24) && Allowed(SeasonChoice.Halloween))
             return SeasonChoice.Halloween;
-        if (date is (2, >= 10 and <= 15) && !Off.Contains(SeasonChoice.Valentines))
+        if (date is (2, >= 10 and <= 15) && Allowed(SeasonChoice.Valentines))
             return SeasonChoice.Valentines;
 
         // Good Friday to Easter Monday.
         var fromEaster = (day.Date - Easter(day.Year)).Days;
-        if (fromEaster is >= -2 and <= 1 && !Off.Contains(SeasonChoice.Easter))
+        if (fromEaster is >= -2 and <= 1 && Allowed(SeasonChoice.Easter))
             return SeasonChoice.Easter;
 
         var season = day.Month switch
@@ -108,7 +116,7 @@ public static class Seasons
             9 or 10 or 11 => SeasonChoice.Autumn,
             _ => SeasonChoice.Winter,
         };
-        return Off.Contains(season) ? SeasonChoice.Automatic : season;
+        return Allowed(season) ? season : SeasonChoice.Automatic;
     }
 
     // The usual calendar arithmetic for Easter Sunday.

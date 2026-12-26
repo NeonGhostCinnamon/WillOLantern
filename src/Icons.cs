@@ -39,6 +39,7 @@ public static class Icons
     /// <summary>The icon a mark has until another is picked for it.</summary>
     public static string Default(EntityCategory category, string rank) => category switch
     {
+        EntityCategory.Repair => Symbol(FontAwesomeIcon.Hammer),
         EntityCategory.Npc or EntityCategory.Vendor or EntityCategory.CardPlayer => Symbol(FontAwesomeIcon.MapMarkerAlt),
         EntityCategory.Monster => Symbol(FontAwesomeIcon.Skull),
         EntityCategory.HuntMark => rank.Length > 0 ? $"text:{rank}" : Symbol(FontAwesomeIcon.Skull),
@@ -52,6 +53,40 @@ public static class Icons
 
     private static string Symbol(FontAwesomeIcon icon) => $"fa:{(int)icon}";
 
+    /// <summary>A floating crystal in a gold ring, and the bare crystal for aethernet shards.</summary>
+    public const string Aetheryte = "shape:aetheryte";
+    public const string Shard = "shape:shard";
+
+    /// <summary>The ringed crystal all in one colour, for the list's row.</summary>
+    public static void RowCrystal(ImDrawListPtr list, Vector2 at, float half, uint tint) =>
+        Crystal(list, at, half, tint, true, tint);
+
+    // Drawn on a 32 by 32 grid with the middle at 16, 16.5.
+    private static void Crystal(ImDrawListPtr list, Vector2 at, float half, uint tint, bool ringed, uint ring = 0)
+    {
+        Vector2 P(float x, float y) => at + (new Vector2(x - 16f, y - 16.5f) * (half / 14f));
+
+        var alpha = tint & 0xFF000000u;
+        var line = (ImGui.GetColorU32(new Vector4(0.05f, 0.23f, 0.32f, 1f)) & 0x00FFFFFFu) | alpha;
+        var gold = (ImGui.GetColorU32(new Vector4(0.95f, 0.79f, 0.42f, 1f)) & 0x00FFFFFFu) | alpha;
+        var wide = Math.Max(half * 0.1f, 1f);
+
+        list.AddQuadFilled(P(16, 3), P(23, 13), P(16, 24), P(9, 13), tint);
+        list.AddQuad(P(16, 3), P(23, 13), P(16, 24), P(9, 13), line, wide);
+        list.AddQuadFilled(P(16, 26), P(19, 29), P(16, 31), P(13, 29), tint);
+        if (!ringed)
+            return;
+
+        const int Steps = 24;
+        for (var i = 0; i <= Steps; i++)
+        {
+            var angle = MathF.PI * 2f * i / Steps;
+            list.PathLineTo(P(16f + (13f * MathF.Cos(angle)), 15f + (5f * MathF.Sin(angle))));
+        }
+
+        list.PathStroke(ring == 0 ? gold : ring, ImDrawFlags.None, Math.Max(half * 0.14f, 1.4f));
+    }
+
     /// <summary>Whether something other than a dot is drawn for it.</summary>
     public static bool IsPicture(string icon) => icon.Length > 0 && icon != "dot";
 
@@ -60,6 +95,35 @@ public static class Icons
     {
         if (!IsPicture(icon))
             return false;
+
+        if (icon.StartsWith("shape:"))
+        {
+            Crystal(drawList, at, half, tint, icon == Aetheryte);
+            return true;
+        }
+
+        // A boss FATE: its letter, outlined in colours that go round it.
+        if (icon.StartsWith("rainbow:"))
+        {
+            var letter = icon[8..];
+            var face = ImGui.GetFont();
+            var tall = half * 2f;
+            var corner = at - (ImGui.CalcTextSize(letter) * (tall / ImGui.GetFontSize()) / 2f);
+            var stroke = Math.Max(half * 0.2f, 1.8f);
+            var turn = (float)(ImGui.GetTime() * 0.05 % 1.0);
+            const int Steps = 16;
+            for (var i = 0; i < Steps; i++)
+            {
+                var angle = MathF.PI * 2f * i / Steps;
+                float r = 0f, g = 0f, b = 0f;
+                ImGui.ColorConvertHSVtoRGB((turn + ((float)i / Steps)) % 1f, 0.85f, 1f, ref r, ref g, ref b);
+                drawList.AddText(face, tall, corner + (new Vector2(MathF.Cos(angle), MathF.Sin(angle)) * stroke),
+                    ImGui.GetColorU32(new Vector4(r, g, b, 1f)), letter);
+            }
+
+            drawList.AddText(face, tall, corner, tint, letter);
+            return true;
+        }
 
         if (icon.StartsWith("text:"))
         {
@@ -147,8 +211,12 @@ public static class Icons
 
     public static bool PickingFor => into != null && targets.Count > 0;
 
-    public static void PickFor(string title, System.Action<string> chosen)
+    /// <summary>Set when the list beside the map asked, so it draws the picker rather than Settings.</summary>
+    public static bool FromList { get; private set; }
+
+    public static void PickFor(string title, System.Action<string> chosen, bool fromList = false)
     {
+        FromList = fromList;
         targets = new List<string> { title };
         into = chosen;
         tab = 1;
@@ -173,7 +241,8 @@ public static class Icons
         ImGui.SetNextWindowSize(new Vector2(330f, 440f) * Dalamud.Interface.Utility.ImGuiHelpers.GlobalScale, ImGuiCond.FirstUseEver);
         if (ImGui.Begin("Edit Icon##MapMarkEditor", ref open))
         {
-            ImGui.TextColored(Theme.Pink, targets.Count == 1 ? targets[0].Split('|').ElementAtOrDefault(1) ?? targets[0] : $"{targets.Count} entries");
+            using var plain = Fonts.Plain();
+            ImGui.TextColored(Theme.AccentText, targets.Count == 1 ? targets[0].Split('|').ElementAtOrDefault(1) ?? targets[0] : $"{targets.Count} entries");
             // True while the icon's settings are showing.
             if (into != null || style(targets))
             {
@@ -248,6 +317,8 @@ public static class Icons
         ImGui.SetNextItemWidth(-1f);
         if (ImGui.InputTextWithHint("##symbolsearch", "Search: star, skull, paw, fish...", ref search, 64))
             page = 0;
+        if (Theme.ClearBox(ref search))
+            page = 0;
 
         if (search.Length == 0 && Theme.Button(allSymbols ? "Show common" : "Show all"))
         {
@@ -266,10 +337,10 @@ public static class Icons
         page = Math.Clamp(page, 0, pages - 1);
         if (pages > 1)
         {
-            if (ImGui.ArrowButton("##prevsymbols", ImGuiDir.Left))
+            if (Chevrons.ArrowButton("##prevsymbols", ImGuiDir.Left))
                 page--;
             ImGui.SameLine();
-            if (ImGui.ArrowButton("##nextsymbols", ImGuiDir.Right))
+            if (Chevrons.ArrowButton("##nextsymbols", ImGuiDir.Right))
                 page++;
             ImGui.SameLine();
             ImGui.TextColored(Theme.Muted, $"Page {page + 1} of {pages}");

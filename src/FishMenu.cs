@@ -1,10 +1,12 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Numerics;
 using Dalamud.Bindings.ImGui;
 using Lumina.Excel;
 using Lumina.Excel.Sheets;
+
+using FontAwesomeIcon = Dalamud.Interface.FontAwesomeIcon;
 
 namespace MapSidebar;
 
@@ -24,21 +26,31 @@ public sealed partial class MapSidebarWindow
 
     private void DrawFishContext(List<MapEntity> group, string key, uint item)
     {
+        MenuDock.Next();
         if (!ImGui.BeginPopupContextItem($"##fishmenu{key}{item}"))
             return;
 
-        ImGui.TextColored(Theme.Pink, ItemName(item));
-        if (ImGui.MenuItem("More info"))
-            (fishInfo, fishBuying) = ((item, key), false);
-        if (ImGui.MenuItem("Fish for this"))
-            FishFor(group, key, item);
+        using var plain = Fonts.Plain();
+
+        MenuTitle($"Fish: {ItemName(item)}");
         var bait = BaitOf(item);
-        if (bait > 0 && ImGui.MenuItem($"{(SoldForGil(bait) ? "Buy" : "Get")} {ItemName(bait)}"))
+        if (!Manual)
         {
-            (fishInfo, fishBuying) = ((item, key), true);
-            GoToVendorHere(bait);
+            MenuPart("Do");
+            if (MenuRow(FontAwesomeIcon.Fish, "Fish for this"))
+                FishFor(group, key, item);
+            if (bait > 0 && MenuRow(FontAwesomeIcon.ShoppingBag, $"{(SoldForGil(bait) ? "Buy" : "Get")} {ItemName(bait)}"))
+            {
+                (fishInfo, fishBuying) = ((item, key), true);
+                GoToVendorHere(bait);
+            }
         }
 
+        MenuPart("Appearance");
+        if (MenuRow(FontAwesomeIcon.InfoCircle, "More info"))
+            (fishInfo, fishBuying) = ((item, key), false);
+
+        plain?.Dispose();
         ImGui.EndPopup();
     }
 
@@ -198,7 +210,7 @@ public sealed partial class MapSidebarWindow
         {
             Seasons.Decorate();
             var item = shown.Item;
-            ImGui.TextColored(Theme.Pink, $"{LevelTag(item)}{ItemName(item)}");
+            ImGui.TextColored(Theme.AccentText, $"{LevelTag(item)}{ItemName(item)}");
             var tip = FishTips.Of(item);
             var bait = BaitOf(item);
             if (tip == null)
@@ -235,9 +247,13 @@ public sealed partial class MapSidebarWindow
                     var here = clientState.TerritoryType;
                     foreach (var vendor in sellers.OrderBy(v => v.Territory != here).ThenBy(v => ZoneName(v.Territory)).Take(20))
                     {
-                        if (Theme.SmallButton($"{(vendor.Territory == here ? "Go" : "Teleport")}##{vendor.Name}{vendor.Territory}"))
-                            GoTo(vendor);
-                        ImGui.SameLine();
+                        // Without automation: a walk to the ones here, and no teleporting.
+                        if (!Manual || vendor.Territory == here)
+                        {
+                            if (Theme.SmallButton($"{(vendor.Territory == here ? "Go" : "Teleport")}##{vendor.Name}{vendor.Territory}"))
+                                GoTo(vendor);
+                            ImGui.SameLine();
+                        }
                         Theme.Wrapped($"{vendor.Name}, {ZoneName(vendor.Territory)}", Theme.Text);
                     }
                 }

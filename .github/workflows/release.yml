@@ -1,7 +1,7 @@
 # Builds and publishes the plugin automatically whenever changes to the plugin are pushed to main.
 # The version goes up by one from the latest release (v1.0.0 -> v1.0.1). To jump further, set a higher
-# <Version> in the .csproj in the same push. The changelog is the titles of the commits that changed the
-# plugin since the last release. The zip is attached to a GitHub release, and repo.json (the custom
+# <Version> in the .csproj in the same push. The changelog is this version's section of CHANGELOG.md, or
+# else the titles of the commits that changed the plugin since the last release. The zip is attached to a GitHub release, and repo.json (the custom
 # repository Dalamud reads) is updated with the new version, release time and changelog.
 name: Release
 
@@ -58,11 +58,17 @@ jobs:
 
           # Only commits that changed the plugin itself count (not the README, its images, repo.json or workflows).
           if [ -n "$PREV" ]; then RANGE="$PREV..HEAD"; else RANGE="-n 15 HEAD"; fi
-          LOG=$(git log --no-merges --pretty='- %s' $RANGE -- . ':!repo.json' ':!README.md' ':!images/readme' ':!.github' | sed 's/ *\[skip ci\]//' || true)
+          LOG=$(git log --no-merges --pretty='- %s' $RANGE -- . ':!repo.json' ':!README.md' ':!CHANGELOG.md' ':!images/readme' ':!.github' | sed 's/ *\[skip ci\]//' || true)
           if [ -z "$LOG" ] || git rev-parse -q --verify "refs/tags/$TAG" > /dev/null; then
             echo "Nothing new to release."
             echo "skip=true" >> "$GITHUB_OUTPUT"
             exit 0
+          fi
+
+          # A section for this version in CHANGELOG.md replaces the commit titles.
+          if [ -f CHANGELOG.md ]; then
+            NOTES=$(awk -v h="## ${NEXT%.0}" '{ sub(/\r$/, "") } $0 == h { on = 1; next } /^## / { on = 0 } on && /^- /' CHANGELOG.md)
+            if [ -n "$NOTES" ]; then LOG="$NOTES"; fi
           fi
 
           echo "skip=false" >> "$GITHUB_OUTPUT"

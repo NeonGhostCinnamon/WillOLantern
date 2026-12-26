@@ -54,6 +54,17 @@ public sealed class Fish
 
     private bool Done((uint Item, int Had, int Amount) target) => SessionStats.Carried(target.Item) - target.Had >= target.Amount;
 
+    /// <summary>Changes how many of a ticked item to get while running.</summary>
+    public void SetAmount(uint item, int amount)
+    {
+        var at = targets.FindIndex(t => t.Item == item);
+        if (at < 0 || targets[at].Amount == amount)
+            return;
+
+        targets[at] = (item, targets[at].Had, amount);
+        log.Information("[Fish] Item {0}: now {1}.", item, amount);
+    }
+
     /// <summary>The first ticked fish still short of the amount, or 0.</summary>
     public uint Wanted => targets.FirstOrDefault(t => !Done(t)).Item;
 

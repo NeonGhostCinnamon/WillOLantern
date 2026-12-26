@@ -16,7 +16,7 @@ namespace MapSidebar;
 /// grey-violet background, glassy cards with soft white borders, pink accent bar,
 /// pink buttons with a white outline, and headings where one word is pink.
 /// </summary>
-internal static class Theme
+internal static partial class Theme
 {
     /// <summary>Which look the window uses: the website's dark or light colours, or Dalamud's own style.</summary>
     public static ThemeMode Mode { get; set; } = ThemeMode.Dark;
@@ -30,6 +30,7 @@ internal static class Theme
     /// <summary>Takes up the theme chosen in the settings; a custom one that's gone falls back to Dark.</summary>
     public static void Apply(Configuration config)
     {
+        PinkText = config.HeadingText;
         Custom = config.Theme == ThemeMode.Custom
             ? config.CustomThemes.FirstOrDefault(t => t.Name == config.CustomThemeName)
             : null;
@@ -85,7 +86,10 @@ internal static class Theme
     public static Vector4 PinkDark => UseDalamud ? D(ImGuiCol.ButtonActive) : Custom != null ? Shade(Custom.Accent, 0.75f) : Rgb(211, 20, 103);
 
     /// <summary>Accent for text (day headings, changed version numbers): pink, or plain text colour in the Dalamud theme.</summary>
-    public static Vector4 AccentText => UseDalamud ? D(ImGuiCol.Text) : BrandPink;
+    public static Vector4 AccentText => PinkText ?? (UseDalamud ? D(ImGuiCol.Text) : BrandPink);
+
+    /// <summary>Your own colour for that text; null follows the theme.</summary>
+    public static Vector4? PinkText { get; set; }
 
     /// <summary>Outline of filled pills and badges: white, or Dalamud's border colour.</summary>
     public static Vector4 Outline => UseDalamud ? Border : White;
@@ -405,6 +409,19 @@ internal static class Theme
     public static bool Button(string label, Vector2 size = default, bool on = false)
         => Btn(label, size, filled: on, on: on);
 
+    /// <summary>A heading in an options menu, closed until clicked. Call EndGroup when it was open.</summary>
+    public static bool Group(string label)
+    {
+        ImGui.PushStyleColor(ImGuiCol.Text, AccentText);
+        var open = Chevrons.Tree(label, ImGuiTreeNodeFlags.NoTreePushOnOpen);
+        ImGui.PopStyleColor();
+        if (open)
+            ImGui.Indent();
+        return open;
+    }
+
+    public static void EndGroup() => ImGui.Unindent();
+
     public static bool SmallButton(string label)
         => Btn(label, new Vector2(0, ImGui.GetFrameHeight() * 0.8f));
 
@@ -553,7 +570,11 @@ internal static class Theme
     /// Round glass button with a Font Awesome icon in the middle (used for the sun/moon theme switch).
     /// Border turns pink on hover, like the cards.
     /// </summary>
-    public static bool IconCircle(string id, FontAwesomeIcon icon, Vector4 iconColor, float diameter, bool pinkStroke = true)
+    /// <summary>
+    /// An icon in the plugin's own button shape: a rounded square edged in <paramref name="accent"/>, faintly filled
+    /// when hovered, and solid with a black icon while pressed.
+    /// </summary>
+    public static bool AccentIcon(string id, FontAwesomeIcon icon, Vector4 iconColor, Vector4 accent, float diameter)
     {
         var pos = ImGui.GetCursorScreenPos();
         var clicked = ImGui.InvisibleButton(id, new Vector2(diameter, diameter));
@@ -561,12 +582,43 @@ internal static class Theme
         var active = ImGui.IsItemActive();
 
         var dl = ImGui.GetWindowDrawList();
+        var end = pos + new Vector2(diameter);
+        var alpha = ImGui.GetStyle().Alpha;
+        if (active || hovered)
+            dl.AddRectFilled(pos, end, ImGui.GetColorU32(accent with { W = (active ? 1f : 0.25f) * alpha }), S(4));
+        // A fold's chevron stands on its own, with no box round it.
+        if (icon is not (FontAwesomeIcon.ChevronRight or FontAwesomeIcon.ChevronDown or FontAwesomeIcon.ChevronUp))
+            dl.AddRect(pos, end, ImGui.GetColorU32(accent with { W = alpha }), S(4), ImDrawFlags.None, S(1.4f));
+
+        using (Plugin.PluginInterface.UiBuilder.IconFontHandle.Push())
+        {
+            var text = icon.ToIconString();
+            var ink = InkBounds(text);
+            var centre = pos + new Vector2(diameter / 2f) - new Vector2((ink.X + ink.Z) / 2f, (ink.Y + ink.W) / 2f);
+            dl.AddText(centre, ImGui.GetColorU32(active ? new Vector4(0f, 0f, 0f, alpha) : iconColor), text);
+        }
+
+        if (hovered)
+            ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
+        return clicked;
+    }
+
+    public static bool IconCircle(string id, FontAwesomeIcon icon, Vector4 iconColor, float diameter, bool boxed = true)
+    {
+        // One look for every icon button, in the list, the Lantern window and settings alike.
+        if (boxed)
+            return AccentIcon(id, icon, iconColor, AccentText, diameter);
+
+        var pos = ImGui.GetCursorScreenPos();
+        var clicked = ImGui.InvisibleButton(id, new Vector2(diameter, diameter));
+        var hovered = ImGui.IsItemHovered();
+        var active = ImGui.IsItemActive();
+
+        var dl = ImGui.GetWindowDrawList();
         var center = pos + new Vector2(diameter / 2f);
-        var radius = diameter / 2f;
         var fill = ImGui.GetColorU32(active ? GlassPressed : hovered ? GlassHover : Glass);
-        // A small flat square with a hairline edge; the edge turns pink on hover.
-        dl.AddRectFilled(pos, pos + new Vector2(diameter), fill, R(3));
-        dl.AddRect(pos, pos + new Vector2(diameter), ImGui.GetColorU32(hovered ? (UseDalamud ? Text : Pink) : Border), R(3), ImDrawFlags.None, S(1f));
+        if (hovered || active)
+            dl.AddRectFilled(pos, pos + new Vector2(diameter), fill, R(3));
 
         using (Plugin.PluginInterface.UiBuilder.IconFontHandle.Push())
         {
@@ -598,6 +650,7 @@ internal static class Theme
         using var popup = ImRaii.Popup(id + "pop");
         if (!popup.Success)
             return false;
+        using var plain = Fonts.Plain();
 
         var changed = false;
         ImGui.TextUnformatted("Theme");
@@ -607,26 +660,39 @@ internal static class Theme
             changed = true;
 
         ImGui.TextUnformatted("Seasonal and festive");
+        var seasonal = config.SeasonDecorations;
+        if (ImGui.Checkbox($"Seasons{id}seasonal", ref seasonal))
+        {
+            config.SeasonDecorations = Seasons.SeasonsOn = seasonal;
+            changed = true;
+        }
+
+        ImGui.SameLine();
+        var festive = config.HolidayDecorations ?? config.SeasonDecorations;
+        if (ImGui.Checkbox($"Holidays{id}festive", ref festive))
+        {
+            config.HolidayDecorations = Seasons.HolidaysOn = festive;
+            changed = true;
+        }
+
         ImGui.SetNextItemWidth(S(170));
         var seasons = Enum.GetValues<SeasonChoice>().Where(x => !config.SeasonsOff.Contains(x)).ToArray();
-        // First is off; the rest follow the list of choices.
-        var on = config.SeasonDecorations;
         var kept = config.Holidays.FindIndex(h => h.Id == config.KeptHoliday);
-        var season = !on ? 0 : kept >= 0 ? seasons.Length + 1 + kept : Array.IndexOf(seasons, config.Season) + 1;
-        var names = "Off\0" + string.Concat(seasons.Select(x => x == SeasonChoice.Automatic
+        var season = kept >= 0 ? seasons.Length + kept : Math.Max(Array.IndexOf(seasons, config.Season), 0);
+        var names = string.Concat(seasons.Select(x => x == SeasonChoice.Automatic
             ? "Follow the date\0"
             : $"Always {Seasons.Name(x)}\0"))
             + string.Concat(config.Holidays.Select(h => $"Always {h.Name}\0"));
-        if (ImGui.Combo($"{id}season", ref season, names))
+        if (Chevrons.Combo($"{id}season", ref season, names))
         {
-            config.SeasonDecorations = season > 0;
-            config.KeptHoliday = Seasons.Kept = season > seasons.Length ? config.Holidays[season - seasons.Length - 1].Id : string.Empty;
-            if (season > seasons.Length)
-                config.Season = SeasonChoice.Automatic;
-            else if (season > 0)
-                config.Season = seasons[season - 1];
-            Seasons.Decorated = config.SeasonDecorations;
-            Seasons.Choice = config.Season;
+            config.KeptHoliday = Seasons.Kept = season >= seasons.Length ? config.Holidays[season - seasons.Length].Id : string.Empty;
+            config.Season = Seasons.Choice = season >= seasons.Length ? SeasonChoice.Automatic : seasons[season];
+            // Picking one switches its kind on.
+            var holiday = season >= seasons.Length || config.Season >= SeasonChoice.Valentines;
+            if (holiday)
+                config.HolidayDecorations = Seasons.HolidaysOn = true;
+            else if (config.Season != SeasonChoice.Automatic)
+                config.SeasonDecorations = Seasons.SeasonsOn = true;
             changed = true;
         }
 
@@ -649,7 +715,7 @@ internal static class Theme
             ? modes.Length + config.CustomThemes.FindIndex(t => t.Name == config.CustomThemeName)
             : Array.IndexOf(modes, config.Theme);
         var names = "Dark\0Light\0Dalamud\0" + string.Concat(config.CustomThemes.Select(t => $"{t.Name}\0"));
-        if (!ImGui.Combo(id, ref picked, names))
+        if (!Chevrons.Combo(id, ref picked, names))
             return false;
 
         if (picked < modes.Length)

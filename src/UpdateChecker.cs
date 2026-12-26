@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Net.Http;
 using System.Text.Json;
 using System.Threading.Tasks;
@@ -16,6 +17,8 @@ public sealed class UpdateChecker
     private readonly IChatGui chat;
     private readonly IPluginLog log;
     private bool toTell;
+    private long askedAt = Environment.TickCount64;
+    private Version? told;
 
     public UpdateChecker(Configuration config, IChatGui chat, IPluginLog log)
     {
@@ -30,22 +33,40 @@ public sealed class UpdateChecker
     public static string Shown => Current.ToString(Current.Revision > 0 ? 4 : 3);
 
     /// <summary>A newer version, once one has been found.</summary>
-    public Version? Newer { get; private set; }
+    public Version? Newer
+    {
+        get => Pretend ? new Version(Current.Major, Current.Minor, Math.Max(Current.Build, 0) + 1) : found;
+        private set => found = value;
+    }
+
+    private Version? found;
+
+    /// <summary>For trying out how an update is shown. Never saved.</summary>
+    public bool Pretend { get; set; }
 
     public string Status { get; private set; } = string.Empty;
+
+    private static string Where =>
+        Plugin.PluginInterface.InstalledPlugins.Any(p => p.InternalName == "WillOPatchwisp" && p.IsLoaded)
+            ? "through Will-o-Patchwisp (/patchwisp)" : "in the plugin installer";
 
     // Chat is written from the game's own thread.
     public void Tick()
     {
+        // Looked again every few hours, so a release is noticed without restarting.
+        if (config.CheckForUpdates && Environment.TickCount64 - askedAt > 4 * 3600 * 1000L)
+            _ = Check();
+
         if (!toTell)
             return;
 
         toTell = false;
-        chat.Say($"Version {Newer} is available. Update it in the plugin installer.");
+        chat.Say($"Version {Newer} is available. Update it {Where}.");
     }
 
     public async Task Check()
     {
+        askedAt = Environment.TickCount64;
         Status = "Checking...";
         try
         {
@@ -61,9 +82,11 @@ public sealed class UpdateChecker
                 // "0.1.0" and "0.1.0.0" are the same version.
                 var full = new Version(latest.Major, latest.Minor, Math.Max(latest.Build, 0), Math.Max(latest.Revision, 0));
                 Newer = full > Current ? latest : null;
-                Status = Newer != null ? $"Version {Newer} is available. Update it in the Dalamud plugin installer."
+                Status = Newer != null ? $"Version {Newer} is available. Update it {Where}."
                     : "You have the latest version.";
-                toTell = Newer != null && config.UpdateChatNotice;
+                // Chat says it once for each version.
+                toTell = Newer != null && config.UpdateChatNotice && !Newer.Equals(told);
+                told = Newer;
                 log.Information("[Settings] Update check: {0}", Status);
                 return;
             }

@@ -90,11 +90,25 @@ public sealed class Gather
     /// <summary>The first ticked item still short of the amount, or 0.</summary>
     public uint Wanted => targets.FirstOrDefault(t => !Done(t)).Item;
 
+    /// <summary>The ticked item after <see cref="Wanted"/>, or 0.</summary>
+    public uint Next => targets.Where(t => !Done(t)).Skip(1).FirstOrDefault().Item;
+
     /// <summary>How many of <see cref="Wanted"/> have come in since Gather started.</summary>
     public int Got => targets.Where(t => !Done(t)).Select(t => SessionStats.Carried(t.Item) - t.Had).FirstOrDefault();
 
     /// <summary>The amount asked of <see cref="Wanted"/>.</summary>
     public int Amount => targets.Where(t => !Done(t)).Select(t => t.Amount).FirstOrDefault();
+
+    /// <summary>Changes how many of a ticked item to get while running.</summary>
+    public void SetAmount(uint item, int amount)
+    {
+        var at = targets.FindIndex(t => t.Item == item);
+        if (at < 0 || targets[at].Amount == amount)
+            return;
+
+        targets[at] = (item, targets[at].Had, amount);
+        log.Information("[Gather] Item {0}: now {1}.", item, amount);
+    }
 
     /// <summary>Where a node's spot comes in your order, by its base id; lower goes first.</summary>
     public System.Func<uint, int> Rank { get; set; } = _ => 0;

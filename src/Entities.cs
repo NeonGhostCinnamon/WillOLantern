@@ -18,6 +18,7 @@ public enum EntityCategory
     HuntMark,
     Vendor,
     CardPlayer,
+    Repair,
 }
 
 /// <summary>One entry that can be shown in the sidebar and marked on the map.</summary>
@@ -48,6 +49,12 @@ public sealed class MapEntity
 
     /// <summary>A hunt mark's rank (B, A or S); empty otherwise.</summary>
     public string Rank { get; init; } = string.Empty;
+
+    /// <summary>An aetheryte or aethernet shard, listed with the aether currents.</summary>
+    public bool Crystal { get; init; }
+
+    /// <summary>A big aetheryte, which is touched from further off than a shard.</summary>
+    public bool Great { get; init; }
 
     /// <summary>Stable key used for selection. Same name + category = same group.</summary>
     // Gathering nodes of different levels in one place stay separate entries.
