@@ -241,7 +241,8 @@ public sealed class WelcomeWindow
     private void DrawChanges()
     {
         var newest = Changes[0];
-        Title($"What's new in {newest.Version}");
+        Title("Will-o-Lantern");
+        Centred($"What's new in {newest.Version}", Theme.Muted);
         ImGui.Spacing();
         // Room is left for the title above and the three rows of buttons below.
         var room = ImGui.GetMainViewport().Size.Y - (220f * ImGuiHelpers.GlobalScale);
