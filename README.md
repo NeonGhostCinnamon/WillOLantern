@@ -21,7 +21,7 @@ I've created these plugins for my own use, but figured I might as well release t
 Will-o-Lantern puts a list beside the world map: NPCs, quests, monsters, hunt marks, FATEs, aether crystals and currents, gathering and fishing spots. Tick what you want and it's marked on the map.
 
 <div align="center">
-<img src="images/readme/map.png" alt="Will-o-Lantern beside the world map, with two NPCs and a monster marked" width="100%">
+<img src="images/readme/map.png" alt="Will-o-Lantern beside the world map, with two kinds of monster ticked and marked" width="100%">
 </div>
 
 ### Your pixel self
