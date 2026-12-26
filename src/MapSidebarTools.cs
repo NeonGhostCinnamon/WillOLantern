@@ -112,8 +112,10 @@ public sealed partial class MapSidebarWindow
     // Under the line: the tools, and your own tabs.
     private void DrawExtraSections()
     {
-        GroupHeading("Tools");
-        foreach (var section in ExtraOrder().Where(s => !config.HiddenLists.Contains(s) && !(Manual && s == "teleport") && (config.ShowEmptyLists || HasSomething(s))))
+        if (!DrawToolboxBar())
+            return;
+
+        foreach (var section in ExtraOrder().Where(s => !config.HiddenLists.Contains(s) && (config.ShowEmptyLists || HasSomething(s))))
         {
             switch (section)
             {
@@ -147,7 +149,10 @@ public sealed partial class MapSidebarWindow
                     break;
 
                 case "societies":
-                    if (Header($"Allied society quests ({SocietyAllowances()})###societies", section))
+                    headerMenu = SocietiesMenu;
+                    var societiesOpen = Header($"Allied society quests ({SocietyAllowances()})###societies", section);
+                    headerMenu = null;
+                    if (societiesOpen)
                         DrawSocietySection();
                     break;
 
@@ -165,8 +170,8 @@ public sealed partial class MapSidebarWindow
                         DrawTimerSection();
                     break;
 
-                case "teleport":
-                    DrawTeleportSection();
+                case "fashion":
+                    DrawFashionSection();
                     break;
 
                 case "zones":
@@ -181,6 +186,47 @@ public sealed partial class MapSidebarWindow
         }
 
         DragSection();
+    }
+
+    private static readonly Vector4 FlashGold = new(1f, 0.84f, 0.3f, 1f);
+
+    // From 0 to 1 and back, every two and a half seconds.
+    private static float FlashNow() => 0.5f - (0.5f * MathF.Cos((float)(ImGui.GetTime() % 2.5 / 2.5 * Math.PI * 2.0)));
+
+    private static void RowWord(string word, Vector4 color)
+    {
+        var min = ImGui.GetItemRectMin();
+        var max = ImGui.GetItemRectMax();
+        var size = ImGui.CalcTextSize(word);
+        ImGui.GetWindowDrawList().AddText(new Vector2(max.X - size.X - ImGui.GetStyle().FramePadding.X, min.Y + ((max.Y - min.Y - size.Y) / 2f)),
+            ImGui.GetColorU32(color), word);
+    }
+
+    // Lights the last row up and down, with a word at its right end.
+    private static void FlashRow(string word)
+    {
+        var min = ImGui.GetItemRectMin();
+        var max = ImGui.GetItemRectMax();
+        var draw = ImGui.GetWindowDrawList();
+        draw.AddRectFilled(min, max, ImGui.GetColorU32(FlashGold with { W = 0.4f * FlashNow() }), ImGui.GetStyle().FrameRounding);
+        RowWord(word, FlashGold);
+    }
+
+    // The bar that opens and closes the tools. It flashes while closed if there's a new Fashion Report inside.
+    private bool DrawToolboxBar()
+    {
+        ImGui.Dummy(new Vector2(0f, 3f * Dalamud.Interface.Utility.ImGuiHelpers.GlobalScale));
+        ImGui.SetNextItemOpen(config.ToolboxOpen);
+        var open = Chevrons.Header("Toolbox###toolbox");
+        if (open != config.ToolboxOpen)
+        {
+            config.ToolboxOpen = open;
+            saveConfig();
+        }
+
+        if (!open && FashionNew && config.FlashToolbox && !config.HiddenLists.Contains("fashion"))
+            FlashRow("New fashion report");
+        return open;
     }
 
     // Not built yet: greyed out, with the expansions it will cover.
@@ -209,7 +255,7 @@ public sealed partial class MapSidebarWindow
     // The tools and your tabs in the order you put them.
     private List<string> ExtraOrder()
     {
-        var all = new[] { "favourites", "sets", "shopping", "bills", "societies", "log", "relic", "zones", "teleport", "timers" }.Concat(config.ExtraTabs.Select(t => $"tab:{t.Id}")).ToList();
+        var all = new[] { "favourites", "sets", "shopping", "bills", "societies", "log", "fashion", "relic", "zones", "timers" }.Concat(config.ExtraTabs.Select(t => $"tab:{t.Id}")).ToList();
         return config.ExtraOrder.Where(all.Contains).Concat(all).Distinct().ToList();
     }
 

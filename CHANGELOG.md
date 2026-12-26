@@ -2,6 +2,19 @@
 
 The section for the version being released is what appears on the GitHub release, in the plugin installer and on Discord.
 
+## 1.0.3
+
+- Tools is now the Toolbox: it opens and closes, and starts closed. Teleport stays on the button above the search box
+- Fashion report: a window with this week's Easy 100 and Easy 80, the dyes, hints, where to get each item and timers. Lists come from fashionreportxiv.com
+- With automation on, it can buy what gil vendors sell and put the gear on
+- A chat reminder while the report isn't done, on by default. Right-click Fashion report to change it
+- Monsters you find in dungeons and other instances can be saved to a file and sent in, to be added for everyone
+- Hide any button above the search box except Settings
+- Hovering a row's number says what it counts
+- Allied society quests can leave out the societies you've finished
+- "People and quests" is now Social, "Fighting" is now Adventuring, and quests moved under it
+- Settings for what's allowed to flash
+
 ## 1.0.2
 
 - "Update available" now updates Will-o-Lantern in one click when you have Will-o-Patchwisp 2.6.22 or newer

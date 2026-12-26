@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Numerics;
 using Dalamud.Bindings.ImGui;
+using Lumina.Data.Files;
+using Lumina.Data.Parsing.Layer;
 using Lumina.Excel;
 using Lumina.Excel.Sheets;
 
@@ -81,9 +83,61 @@ public sealed partial class MapSidebarWindow
         return sold;
     }
 
+    private Dictionary<uint, (uint Territory, Vector3 At)>? npcSpots;
+    private System.Threading.Tasks.Task<Dictionary<uint, (uint Territory, Vector3 At)>>? npcSpotsRead;
+
+    // Where every NPC of the towns and field zones stands. Once it's read, vendors are looked up afresh.
+    private void ReadNpcSpots()
+    {
+        if (npcSpots != null)
+            return;
+
+        if (npcSpotsRead == null)
+        {
+            var maps = dataManager.GetExcelSheet<TerritoryType>()
+                .Where(t => t.TerritoryIntendedUse.RowId is 0 or 1)
+                .Select(t => (Id: t.RowId, Bg: t.Bg.ExtractText()))
+                .ToList();
+            npcSpotsRead = System.Threading.Tasks.Task.Run(() =>
+            {
+                var spots = new Dictionary<uint, (uint, Vector3)>();
+                foreach (var (territory, bg) in maps)
+                {
+                    var cut = bg.IndexOf("/level/", StringComparison.Ordinal);
+                    if (cut < 0)
+                        continue;
+
+                    var file = dataManager.GetFile<LgbFile>($"bg/{bg[..cut]}/level/planevent.lgb");
+                    if (file == null)
+                        continue;
+
+                    foreach (var o in file.Layers.SelectMany(l => l.InstanceObjects))
+                    {
+                        if (o.AssetType == LayerEntryType.EventNPC && o.Object is LayerCommon.ENPCInstanceObject npc)
+                        {
+                            var at = o.Transform.Translation;
+                            spots.TryAdd(npc.ParentData.ParentData.BaseId, (territory, new Vector3(at.X, at.Y, at.Z)));
+                        }
+                    }
+                }
+
+                return spots;
+            });
+        }
+
+        if (!npcSpotsRead.IsCompleted)
+            return;
+
+        npcSpots = npcSpotsRead.IsCompletedSuccessfully ? npcSpotsRead.Result : new();
+        vendors.Clear();
+        fashionSources.Clear();
+        log.Information("[Lists] Read where {0} NPCs stand.", npcSpots.Count);
+    }
+
     // Who sells something for gil, and where they stand; looked up once.
     private List<Vendor> VendorsOf(uint item)
     {
+        ReadNpcSpots();
         if (vendors.TryGetValue(item, out var found))
             return found;
 
@@ -126,6 +180,15 @@ public sealed partial class MapSidebarWindow
                 var name = has ? names.GetRowOrDefault(id)?.Singular.ExtractText() : null;
                 if (!string.IsNullOrWhiteSpace(name) && !found.Any(v => v.Name == name && v.Territory == level.Territory.RowId))
                     found.Add(new Vendor(name, level.Territory.RowId, new Vector3(level.X, level.Y, level.Z)));
+            }
+
+            foreach (var (id, spot) in npcSpots ?? new())
+            {
+                if (!sells.TryGetValue(id, out var has))
+                    sells[id] = has = bases.GetRowOrDefault(id) is { } npc && npc.ENpcData.Any(e => Leads(e, 0));
+                var name = has ? names.GetRowOrDefault(id)?.Singular.ExtractText() : null;
+                if (!string.IsNullOrWhiteSpace(name) && !found.Any(v => v.Name == name && v.Territory == spot.Territory))
+                    found.Add(new Vendor(name, spot.Territory, spot.At));
             }
         }
 

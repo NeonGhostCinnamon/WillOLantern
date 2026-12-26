@@ -346,6 +346,8 @@ public sealed class Configuration : IPluginConfiguration
     /// <summary>Your own buttons on the quickbar, and whether the + to add one shows.</summary>
     public List<QuickButton> QuickButtons { get; set; } = new();
     public bool QuickAdd { get; set; } = true;
+    // Buttons of the bar you've put away; Settings is never one of them.
+    public HashSet<string> HiddenQuick { get; set; } = new();
     // The order you dragged them into, by name for the built-in ones and by id for yours.
     public List<string> QuickOrder { get; set; } = new();
 
@@ -355,6 +357,7 @@ public sealed class Configuration : IPluginConfiguration
 
     /// <summary>The allied societies ticked to have their dailies done.</summary>
     public HashSet<uint> Societies { get; set; } = new();
+    public bool HideDoneSocieties { get; set; }
 
     public bool SightsNowOnly { get; set; }
 
@@ -532,6 +535,25 @@ public sealed class Configuration : IPluginConfiguration
     public List<ShoppingItem> Shopping { get; set; } = new();
 
     public bool CheckForUpdates { get; set; } = true;
+
+    // The Toolbox starts closed.
+    public bool ToolboxOpen { get; set; }
+    public bool FlashToolbox { get; set; } = true;
+    public bool FlashFashion { get; set; } = true;
+    public bool FlashUpdate { get; set; } = true;
+
+    // The week's Fashion Report.
+    public bool FashionCheck { get; set; } = true;
+    public bool FashionRemind { get; set; } = true;
+    public int FashionRemindMinutes { get; set; } = 30;
+    public string FashionWeek { get; set; } = string.Empty;
+    public string FashionTitle { get; set; } = string.Empty;
+    public string FashionSeen { get; set; } = string.Empty;
+    public string FashionDoneWeek { get; set; } = string.Empty;
+    public System.DateTime FashionDoneAt { get; set; } = System.DateTime.MinValue;
+    public string FashionText { get; set; } = string.Empty;
+    public List<FashionReport.Box> FashionBoxes { get; set; } = new();
+    public List<FashionReport.HintList> FashionHints { get; set; } = new();
     public bool UpdateChatNotice { get; set; }
 
     /// <summary>Countdowns for dead monsters: map rings, and the times in the list and map panel.</summary>

@@ -288,7 +288,11 @@ public sealed class SettingsWindow : IDisposable
             case 1:
                 Card("lists", "Lists to show", DrawLists);
                 Card("players", "Players", DrawPlayerSettings);
-                Card("extratabs", "Your tabs under Tools", DrawExtraTabs);
+                Card("extratabs", "Your tabs in the Toolbox", DrawExtraTabs);
+                Card("fashion", "Fashion report", DrawFashionSettings);
+                Card("flashing", "Flashing", DrawFlashing);
+                Card("instances", "Monsters in dungeons and instances", DrawInstanceSharing);
+                Card("buttons", "Buttons above the search box", DrawQuickButtons);
                 break;
             case 2:
                 Card("mapmarks", "On the map", DrawMap);
@@ -730,7 +734,7 @@ public sealed class SettingsWindow : IDisposable
     {
         ("npc", "NPCs"), ("players", "Players"), ("monster", "Monsters"), ("hunt", "Hunt Marks"),
         ("fate", "FATEs"), ("quest", "Quests"), ("aether", "Crystals & Currents"), ("gathering", "Gathering"),
-        ("sight", "Sightseeing"), ("favourites", "Favourites"), ("sets", "Saved sets"), ("shopping", "Shopping list"), ("bills", "Hunt bills"), ("societies", "Allied society quests"), ("log", "Hunting log"), ("relic", "Relic"), ("zones", "Other zones"), ("teleport", "Teleport"), ("timers", "Timers"),
+        ("sight", "Sightseeing"), ("favourites", "Favourites"), ("sets", "Saved sets"), ("shopping", "Shopping list"), ("bills", "Hunt bills"), ("societies", "Allied society quests"), ("log", "Hunting log"), ("fashion", "Fashion report"), ("relic", "Relic"), ("zones", "Other zones"), ("timers", "Timers"),
     };
 
     private void DrawAutomation()
@@ -739,6 +743,96 @@ public sealed class SettingsWindow : IDisposable
         Check("Turn on automation", config.AutomationOn, v => config.AutomationOn = v);
         Theme.Wrapped("Adds Farm, Gather, Fish, FATEs, teleporting, repairs and hand-off. Walking to an NPC or monster works either way. Turning it off stops anything running. "
             + "Lists, map markers and timers work either way.", Theme.Muted);
+    }
+
+    public System.Action? CheckFashion { get; set; }
+
+    private void DrawFashionSettings()
+    {
+        Check("Check for new Fashion Reports", config.FashionCheck, v => config.FashionCheck = v);
+        Theme.Wrapped("Asks fashionreportxiv.com every 30 minutes.", Theme.Muted);
+        if (Theme.Button("Check now##fashionsettings"))
+            CheckFashion?.Invoke();
+        Check("Remind me in chat until it's done", config.FashionRemind, v => config.FashionRemind = v);
+        if (config.FashionRemind)
+            Number("Remind every", config.FashionRemindMinutes, 1, 240, "%d min", 30, v => config.FashionRemindMinutes = v);
+        Theme.Wrapped("Or paste a report yourself, one \"Item name - 100\" per line. Clear it to use the site again.", Theme.Muted);
+        var text = config.FashionText;
+        if (ImGui.InputTextMultiline("##fashiontext", ref text, 20000, new Vector2(-1f, ImGui.GetFrameHeight() * 4f)))
+        {
+            config.FashionText = text;
+            unsaved = true;
+        }
+    }
+
+    public SeenMonsters? Seen { get; set; }
+    private string instanceSaved = string.Empty;
+    private (int Spots, int Zones) instanceCount;
+    private long instanceCountAt;
+
+    private void DrawInstanceSharing()
+    {
+        if (Seen == null)
+            return;
+
+        if (System.Environment.TickCount64 >= instanceCountAt)
+        {
+            instanceCount = Seen.InstanceCount();
+            instanceCountAt = System.Environment.TickCount64 + 2000;
+        }
+
+        Theme.Wrapped("Lantern has no spawn list for instances, so it learns as you explore them. Send in what you've seen and the next version can show it to everyone.", Theme.Muted);
+        Theme.Wrapped($"You have {instanceCount.Spots} spots from {instanceCount.Zones} instances.", Theme.Text);
+        Theme.Wrapped("The file holds zones, monsters, positions and levels. Nothing about you, and nothing is sent for you.", Theme.Muted);
+        ImGui.BeginDisabled(instanceCount.Spots == 0);
+        if (Theme.Button("Save to a file##instances"))
+        {
+            var folder = System.Environment.GetFolderPath(System.Environment.SpecialFolder.DesktopDirectory);
+            var file = System.IO.Path.Combine(folder, "lantern-instance-monsters.json");
+            try
+            {
+                Seen.Export(file);
+                instanceSaved = "Saved to your desktop as lantern-instance-monsters.json. Attach it in Discord.";
+            }
+            catch (System.Exception ex) when (ex is System.IO.IOException or System.UnauthorizedAccessException)
+            {
+                instanceSaved = $"Couldn't save it: {ex.Message}";
+            }
+        }
+
+        ImGui.EndDisabled();
+        ImGui.SameLine();
+        if (Theme.Button("Open Discord##instances"))
+            Dalamud.Utility.Util.OpenLink(Theme.DiscordUrl);
+        if (instanceSaved.Length > 0)
+            Theme.Wrapped(instanceSaved, Theme.AccentText);
+    }
+
+    private void DrawQuickButtons()
+    {
+        Theme.Wrapped("Switch one off to hide it. The settings button always stays.", Theme.Muted);
+        void Shows(string label, string key) => Check(label, !config.HiddenQuick.Contains(key), v =>
+        {
+            if (v)
+                config.HiddenQuick.Remove(key);
+            else
+                config.HiddenQuick.Add(key);
+        });
+
+        Shows("Teleport (with automation on)", "jump");
+        Shows("Timers", "timers");
+        Shows("Pixel self", "self");
+        Shows("Tips and updates (?)", "tips");
+        foreach (var button in config.QuickButtons)
+            Shows($"{(button.Name.Length > 0 ? button.Name : button.Command)}##own{button.Id}", button.Id);
+        Check("Add your own button (+)", config.QuickAdd, v => config.QuickAdd = v);
+    }
+
+    private void DrawFlashing()
+    {
+        Check("Flash the Toolbox bar for a new Fashion Report", config.FlashToolbox, v => config.FlashToolbox = v);
+        Check("Flash the Fashion report count", config.FlashFashion, v => config.FlashFashion = v);
+        Check("Flash the ? button when there's an update", config.FlashUpdate, v => config.FlashUpdate = v);
     }
 
     private void DrawPlayerSettings()
@@ -1319,7 +1413,6 @@ public sealed class SettingsWindow : IDisposable
             Dalamud.Utility.Util.OpenLink(UpdateChecker.Repository);
 
         Check("Offer Will-o-Patchwisp when updating", !config.SkipPatchwisp, v => config.SkipPatchwisp = !v);
-        Check("Show the + on the quickbar", config.QuickAdd, v => config.QuickAdd = v);
         if (Updates != null)
             Check("Test: pretend an update is available", Updates.Pretend, v => Updates.Pretend = v);
 

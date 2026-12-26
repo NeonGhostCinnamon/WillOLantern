@@ -1,4 +1,6 @@
 ﻿using System;
+using System.Collections.Generic;
+using FFXIVClientStructs.FFXIV.Client.Game.UI;
 using System.Linq;
 using System.Numerics;
 using System.Text.RegularExpressions;
@@ -13,14 +15,14 @@ public sealed partial class MapSidebarWindow
 {
     private static readonly (string Name, string[] Sections)[] ListGroups =
     {
-        ("People and quests", new[] { "npc", "players", "quest" }),
-        ("Fighting", new[] { "monster", "hunt", "fate" }),
+        ("Social", new[] { "npc", "players" }),
+        ("Adventuring", new[] { "monster", "hunt", "fate", "quest" }),
         ("Exploring", new[] { "gathering", "aether", "sight" }),
     };
 
     // The tools and your tabs all count as one group.
     private static string GroupOf(string section) =>
-        ListGroups.FirstOrDefault(g => g.Sections.Contains(section)).Name ?? "Tools";
+        ListGroups.FirstOrDefault(g => g.Sections.Contains(section)).Name ?? "Toolbox";
 
     // Whether a list has anything to show here. Ones you fill from inside them are always worth their row.
     private bool HasSomething(string section)
@@ -87,7 +89,7 @@ public sealed partial class MapSidebarWindow
         "bills" => FontAwesomeIcon.Coins,
         "log" => FontAwesomeIcon.Book,
         "zones" => FontAwesomeIcon.MapMarkedAlt,
-        "teleport" => FontAwesomeIcon.LocationArrow,
+        "fashion" => FontAwesomeIcon.Tshirt,
         "timers" => FontAwesomeIcon.Clock,
         "societies" => FontAwesomeIcon.Handshake,
         "relic" => FontAwesomeIcon.Khanda,
@@ -128,6 +130,55 @@ public sealed partial class MapSidebarWindow
     }
 
     // The icon goes where the padding before the name left room for it; the count sits at the right end.
+    // The hover text of a row with a number: what the number is counting.
+    private unsafe string CountWhy(string? section, EntityCategory[] categories, string count)
+    {
+        static string Listed(string heading, IEnumerable<string> names)
+        {
+            var all = names.ToList();
+            var more = all.Count > 12 ? $"\n  and {all.Count - 12} more" : string.Empty;
+            return all.Count == 0 ? heading : $"{heading}\n  {string.Join("\n  ", all.Take(12))}{more}";
+        }
+
+        switch (section)
+        {
+            case "favourites":
+                return Listed($"{count} favourites", config.Favourites.Select(k => k[(k.LastIndexOf('|') + 1)..]));
+            case "sets":
+                return Listed($"{count} saved sets", config.SavedSets.Keys);
+            case "shopping":
+                return Listed($"{count} on your shopping list", config.Shopping.Select(s => ItemName(s.Item)));
+            case "bills":
+                var hunts = MobHunt.Instance();
+                if (hunts == null)
+                    break;
+                var (daily, weekly) = CountBills(hunts);
+                return $"{count} hunt bills still to do\n  Daily: {daily.Done} of {daily.Total} done\n  Weekly: {weekly.Done} of {weekly.Total} done";
+            case "societies":
+                return $"{count} allied society quest allowances left today";
+            case "timers":
+                return $"{count} timers and countdowns on your list";
+            case "players":
+                return $"{count} players listed";
+            case "quest":
+                return Listed($"{count} quests to pick up here", quests.Select(q => q.Name));
+            case "sight":
+                return Listed($"{count} sightseeing spots you can do right now", sights.Where(s => !s.Seen && s.Wait == TimeSpan.Zero).Select(s => s.Name));
+            case "fashion":
+                return $"1 Fashion Report to hand in: week {config.FashionWeek} isn't marked done.\nLeft click opens Fashion Report window\nRight click for information";
+        }
+
+        if (config.ExtraTabs.FirstOrDefault(t => $"tab:{t.Id}" == section) is { } tab)
+            return Listed($"{count} saved in this tab", tab.Entries.Select(e => e.Name));
+
+        return Listed($"{count} listed in this zone", groupedEntities.Values
+            .Where(g => categories.Contains(g[0].Category) && (searchText.Length == 0 || Matches(g, searchText)))
+            .Select(g => g[0].Name));
+    }
+
+    // Set for the one row whose count should pulse gold.
+    private static bool flashCount;
+
     private static void DressRow(FontAwesomeIcon icon, string count, bool lit = false)
     {
         var min = ImGui.GetItemRectMin();
@@ -158,7 +209,18 @@ public sealed partial class MapSidebarWindow
 
         var wide = Math.Max(ImGui.CalcTextSize(count).X + (12f * scale), line + (8f * scale));
         var at = new Vector2(max.X - wide - (5f * scale), (min.Y + max.Y - line) / 2f);
-        draw.AddRectFilled(at, at + new Vector2(wide, line), ImGui.GetColorU32(lit ? Theme.Pink : Theme.Field), line / 2f);
-        draw.AddText(at + new Vector2((wide - ImGui.CalcTextSize(count).X) / 2f, 0f), ImGui.GetColorU32(count == "0" ? Theme.Muted : lit ? new Vector4(0.17f, 0.08f, 0.12f, 1f) : Theme.Text), count);
+        var fill = lit ? Theme.Pink : Theme.Field;
+        var ink = count == "0" ? Theme.Muted : lit ? new Vector4(0.17f, 0.08f, 0.12f, 1f) : Theme.Text;
+        if (flashCount)
+        {
+            var glow = FlashNow();
+            fill = Vector4.Lerp(fill, FlashGold, glow);
+            ink = Vector4.Lerp(ink, new Vector4(0.16f, 0.1f, 0.02f, 1f), glow);
+            var spread = new Vector2(3f * scale);
+            draw.AddRectFilled(at - spread, at + new Vector2(wide, line) + spread, ImGui.GetColorU32(FlashGold with { W = 0.35f * glow }), (line / 2f) + spread.X);
+        }
+
+        draw.AddRectFilled(at, at + new Vector2(wide, line), ImGui.GetColorU32(fill), line / 2f);
+        draw.AddText(at + new Vector2((wide - ImGui.CalcTextSize(count).X) / 2f, 0f), ImGui.GetColorU32(ink), count);
     }
 }

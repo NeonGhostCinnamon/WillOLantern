@@ -100,6 +100,8 @@ public sealed class Plugin : IDalamudPlugin
         settings.Alarms = () => sidebar.DrawAlarms();
         settings.SkyCardOptions = () => sidebar.DrawSkyCardOptions();
         settings.PanelShows = () => sidebar.DrawPanelShows();
+        settings.CheckFashion = () => sidebar.CheckFashionNow();
+        settings.Seen = seen;
         settings.FoodName = id => dataManager.GetExcelSheet<Lumina.Excel.Sheets.Item>().GetRowOrDefault(id)?.Name.ExtractText() ?? "No such item";
         settings.Setup = () => SetupCheck.Run(config, navigation, farm, gather);
         welcome = new WelcomeWindow(config, settings, () => pluginInterface.SavePluginConfig(config), saved == null);
@@ -197,7 +199,10 @@ public sealed class Plugin : IDalamudPlugin
         font?.Dispose();
         settings.Draw();
         if (clientState.IsLoggedIn)
+        {
             welcome.Draw();
+            sidebar.DrawFashionWindow();
+        }
         Took("settings and welcome");
         if (watch != null)
             log.Information("[Perf] First frame:{0}", parts);

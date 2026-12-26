@@ -33,7 +33,7 @@ public sealed partial class MapSidebarWindow
     {
         var usual = new[] { "jump", "timers", "self", "tips", "cog" }.Concat(config.QuickButtons.Select(b => b.Id)).ToList();
         var order = config.QuickOrder.Where(usual.Contains).Concat(usual).Distinct().ToList();
-        var shown = order.Where(k => k != "jump" || !Manual).ToList();
+        var shown = order.Where(k => (k != "jump" || !Manual) && (k == "cog" || !config.HiddenQuick.Contains(k))).ToList();
 
         // Side by side and centred, going on to another row when the window is too narrow.
         var gap = ImGui.GetStyle().ItemSpacing.X;
@@ -81,7 +81,17 @@ public sealed partial class MapSidebarWindow
         }
 
         if (ImGui.IsItemHovered())
-            ImGui.SetTooltip("Add your own button");
+            ImGui.SetTooltip("Add your own button\nRight-click to hide it");
+        if (ImGui.BeginPopupContextItem("##hidequickadd"))
+        {
+            if (ImGui.Selectable("Hide this button"))
+            {
+                config.QuickAdd = false;
+                saveConfig();
+            }
+
+            ImGui.EndPopup();
+        }
         if (quickNew != null && ImGui.BeginPopup("##quicknew"))
         {
             ImGui.TextColored(Theme.AccentText, "New button");
@@ -152,8 +162,9 @@ public sealed partial class MapSidebarWindow
                 var newer = settings.Updates?.Newer;
                 if (Theme.IconCircle("##welcometoggle", FontAwesomeIcon.Question, Welcome?.IsOpen == true ? Theme.AccentText : Theme.Text, size) && free)
                     Welcome?.Toggle();
-                if (newer != null)
+                if (newer != null && config.FlashUpdate)
                     Ripple();
+                HideMenu("tips");
                 if (ImGui.IsItemHovered() && free)
                     ImGui.SetTooltip(newer != null ? $"Update available: version {newer}" : "Welcome and tips");
                 return false;
@@ -162,6 +173,7 @@ public sealed partial class MapSidebarWindow
                 return false;
             case "timers":
                 DrawTimerButton(size);
+                HideMenu("timers");
                 return false;
             case "self":
                 DrawSelfButton(size);
@@ -170,6 +182,35 @@ public sealed partial class MapSidebarWindow
 
         var index = config.QuickButtons.FindIndex(b => b.Id == key);
         return index >= 0 && DrawOwnButton(index, size);
+    }
+
+    private void HideQuick(string key)
+    {
+        config.HiddenQuick.Add(key);
+        saveConfig();
+        log.Information("[Quickbar] Button hidden: {0}.", key);
+    }
+
+    private void HideRow(string key)
+    {
+        if (!ImGui.Selectable("Hide this button"))
+            return;
+
+        HideQuick(key);
+        ImGui.CloseCurrentPopup();
+    }
+
+    // Right-click on a button with no menu of its own.
+    private void HideMenu(string key)
+    {
+        if (!ImGui.BeginPopupContextItem($"##hidequick{key}"))
+            return;
+
+        using var plain = Fonts.Plain();
+        HideRow(key);
+        ImGui.TextColored(Theme.Muted, "Settings brings it back.");
+        plain?.Dispose();
+        ImGui.EndPopup();
     }
 
     private bool DrawOwnButton(int index, float size)
@@ -189,6 +230,13 @@ public sealed partial class MapSidebarWindow
             {
                 config.QuickButtons.RemoveAt(index);
                 changed = true;
+            }
+
+            ImGui.SameLine();
+            if (Theme.SmallButton("Hide##quick"))
+            {
+                HideQuick(button.Id);
+                ImGui.CloseCurrentPopup();
             }
 
             if (changed)
@@ -284,6 +332,8 @@ public sealed partial class MapSidebarWindow
         {
             ImGui.TextColored(Theme.AccentText, "Your pixel self");
             DrawSelfOptions();
+            ImGui.Separator();
+            HideRow("self");
             ImGui.EndPopup();
         }
     }

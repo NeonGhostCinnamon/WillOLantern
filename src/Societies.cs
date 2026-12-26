@@ -42,6 +42,19 @@ public sealed partial class MapSidebarWindow
         dataManager.GetExcelSheet<Lumina.Excel.Sheets.BeastTribe>().GetRowOrDefault(id) is { } row
         && row.MaxRank > 0 && TribeRank(id) >= row.MaxRank;
 
+    // In the row's right-click menu: leave finished societies out of the list.
+    private void SocietiesMenu()
+    {
+        MenuPart("Show");
+        if (!MenuRow(config.HideDoneSocieties ? FontAwesomeIcon.CheckSquare : FontAwesomeIcon.Square,
+                "Disable already done", selected: config.HideDoneSocieties))
+            return;
+
+        config.HideDoneSocieties = !config.HideDoneSocieties;
+        saveConfig();
+        log.Information("[Lists] Finished societies {0}.", config.HideDoneSocieties ? "hidden" : "shown");
+    }
+
     private void DrawSocietySection()
     {
         ImGui.TextColored(Theme.Muted, $"{SocietyAllowances()} allowances left today");
@@ -49,12 +62,15 @@ public sealed partial class MapSidebarWindow
         foreach (var expansion in Tribes().OrderBy(t => t.Id).GroupBy(t => SocietyKind(t.Id).Expansion))
         {
             var done = expansion.Count(t => SocietyMaxed(t.Id));
+            if (config.HideDoneSocieties && done == expansion.Count())
+                continue;
+
             var open = Chevrons.Tree($"{expansion.Key} ({done}/{expansion.Count()} done)###societies{expansion.Key}");
             DrawSocietyMenu(expansion.Key, expansion.ToList());
             if (!open)
                 continue;
 
-            foreach (var tribe in expansion)
+            foreach (var tribe in expansion.Where(t => !config.HideDoneSocieties || !SocietyMaxed(t.Id)))
                 DrawSociety(tribe);
             ImGui.TreePop();
         }

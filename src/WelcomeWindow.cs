@@ -13,6 +13,13 @@ public sealed class WelcomeWindow
     // Newest first. Add an entry at the top with each release; only the top one is shown.
     private static readonly (string Version, (FontAwesomeIcon Icon, string Head, string Text)[] Lines)[] Changes =
     {
+        ("1.0.3", new[]
+        {
+            (FontAwesomeIcon.Tshirt, "Fashion report", "This week's lists, in the Toolbox"),
+            (FontAwesomeIcon.Toolbox, "Toolbox", "Tools, now folded away until you want it"),
+            (FontAwesomeIcon.EyeSlash, "Your buttons", "Hide the ones you don't use"),
+            (FontAwesomeIcon.Dragon, "Instances", "Send in the monsters you find"),
+        }),
         ("1.0.2", new[]
         {
             (FontAwesomeIcon.ArrowCircleUp, "Updates", "One click with Will-o-Patchwisp"),

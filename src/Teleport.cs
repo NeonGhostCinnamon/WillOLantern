@@ -60,12 +60,6 @@ public sealed partial class MapSidebarWindow
         log.Information("[Teleport] Aetheryte {0}: {1}.", jump.Id, sent ? "asked the game" : "the game said no");
     }
 
-    private void DrawTeleportSection()
-    {
-        if (Header("Teleport###teleport", "teleport"))
-            DrawJumpList();
-    }
-
     // When the mouse was last on the quick teleport button or its menu.
     private double jumpHeld;
 
@@ -77,7 +71,8 @@ public sealed partial class MapSidebarWindow
 
         var at = ImGui.GetCursorScreenPos();
         var clicked = Theme.IconCircle("##quickjump", FontAwesomeIcon.Question, default, size);
-        if ((clicked || ImGui.IsItemHovered()) && quickDrag == null && !ImGui.IsMouseDown(ImGuiMouseButton.Left) && !ImGui.IsPopupOpen("##jumppopup"))
+        HideMenu("jump");
+        if ((clicked || ImGui.IsItemHovered()) && quickDrag == null && !ImGui.IsMouseDown(ImGuiMouseButton.Left) && !ImGui.IsPopupOpen("##jumppopup") && !ImGui.IsPopupOpen("##hidequickjump"))
         {
             jumpSearch = string.Empty;
             jumpHeld = ImGui.GetTime();

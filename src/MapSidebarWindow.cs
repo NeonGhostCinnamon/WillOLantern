@@ -2794,6 +2794,9 @@ public sealed partial class MapSidebarWindow
         }
         wasManual = Manual;
         PlaceGameMenu();
+        FashionTick();
+        EquipTick();
+        PurchaseTick();
         Patrol.Tick();
         ErrandTick();
         AlarmTick();
@@ -3891,6 +3894,8 @@ public sealed partial class MapSidebarWindow
         StopQuestionable();
         markJob = null;
         errand = null;
+        purchase = null;
+        equipQueue.Clear();
         stoppedHere = true;
         Patrol.Stop();
         travel = null;
@@ -4180,6 +4185,8 @@ public sealed partial class MapSidebarWindow
             if (section != null && ImGui.IsItemActive() && ImGui.IsMouseDragging(ImGuiMouseButton.Left, 6f))
                 draggedSection = section;
             DressRow(RowIcon(section, categories), count, lit && count != "0");
+            if (count.Length > 0 && count != "0" && draggedSection == null && ImGui.IsItemHovered())
+                ImGui.SetTooltip(CountWhy(section, categories, count));
         }
 
         ImGui.PopStyleVar();

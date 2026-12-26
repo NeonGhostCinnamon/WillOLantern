@@ -354,12 +354,14 @@ public sealed class SeenMonsters
         var names = dataManager.GetExcelSheet<BNpcName>();
         var monsters = known.Where(e => e.Category is EntityCategory.Monster or EntityCategory.HuntMark).ToLookup(e => e.DataId);
         var extra = new List<MapEntity>();
-        foreach (var s in sightings.Where(s => s.Territory == territory))
+        // Yours first, then the ones that came with Lantern for instances.
+        foreach (var s in sightings.Concat(Bundled.Value).Where(s => s.Territory == territory))
         {
             var same = monsters[s.NameId].ToList();
             var at = new Vector3(s.X, s.Y, s.Z);
             var name = names.GetRowOrDefault(s.NameId)?.Singular.ExtractText();
-            if (string.IsNullOrWhiteSpace(name) || same.Any(e => Near(e.World.X, e.World.Z, at)))
+            if (string.IsNullOrWhiteSpace(name) || same.Any(e => Near(e.World.X, e.World.Z, at))
+                || extra.Any(e => e.DataId == s.NameId && Near(e.World.X, e.World.Z, at)))
                 continue;
 
             extra.Add(new MapEntity
@@ -375,6 +377,39 @@ public sealed class SeenMonsters
         }
 
         return extra;
+    }
+
+    // Gathered inside instances and merged in with tools/merge_sightings.py.
+    private static readonly Lazy<List<Sighting>> Bundled = new(() =>
+    {
+        using var stream = System.Reflection.Assembly.GetExecutingAssembly().GetManifestResourceStream("instance_sightings.json");
+        return stream == null ? new() : JsonSerializer.Deserialize<List<Sighting>>(stream) ?? new();
+    });
+
+    // Not towns, the Gold Saucer and its square, open field zones, inns or housing.
+    private bool InInstance(uint territory) =>
+        dataManager.GetExcelSheet<TerritoryType>().GetRowOrDefault(territory) is { } zone
+        && zone.TerritoryIntendedUse.RowId is not (0 or 1 or 2 or 13 or 14 or 20 or 23);
+
+    private List<Sighting> OwnInstances => sightings.Where(s => InInstance(s.Territory)).ToList();
+
+    /// <summary>How many spots you've seen inside instances, and in how many of them.</summary>
+    public (int Spots, int Zones) InstanceCount()
+    {
+        var mine = OwnInstances;
+        return (mine.Count, mine.Select(s => s.Territory).Distinct().Count());
+    }
+
+    /// <summary>
+    /// Writes your instance sightings to a file you can send in: zone, monster, position and level, nothing about
+    /// you. Returns how many were written.
+    /// </summary>
+    public int Export(string file)
+    {
+        var mine = OwnInstances;
+        File.WriteAllText(file, JsonSerializer.Serialize(mine));
+        log.Information("[Lists] Saved {0} instance sightings to a file.", mine.Count);
+        return mine.Count;
     }
 
     public void Save()
