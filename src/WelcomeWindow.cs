@@ -13,7 +13,7 @@ public sealed class WelcomeWindow
     // Newest first. Add an entry at the top with each release; only the top one is shown.
     private static readonly (string Version, (FontAwesomeIcon Icon, string Head, string Text)[] Lines)[] Changes =
     {
-        ("0.1.3", new[]
+        ("0.2.0", new[]
         {
             (FontAwesomeIcon.ExclamationTriangle, "Automation", "Now off until you turn it on in Settings"),
             (FontAwesomeIcon.CloudSun, "Sky card", "Time, weather, timers and alarms"),
