@@ -145,10 +145,10 @@ jobs:
           git push origin "$BRANCH"
 
       # Posts the release to this plugin's changelog channel on Discord as the bot (DISCORD_BOT_TOKEN), or through
-      # the channel's webhook (DISCORD_WEBHOOK). A failed post never fails the release.
+      # the channel's webhook (DISCORD_WEBHOOK).
+      # It runs last: if nothing gets posted, the release still stands but the run fails, so it can't be missed.
       - name: Post the release to Discord
         if: steps.v.outputs.skip != 'true'
-        continue-on-error: true
         shell: bash
         env:
           BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}

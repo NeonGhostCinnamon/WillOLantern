@@ -11,7 +11,7 @@ jq -n --arg t "$TITLE" --arg u "${LINK:-}" --arg d "${TEXT:0:4000}" --arg ts "$(
   '{embeds:[{title:$t,description:$d,color:16743094,timestamp:$ts} + (if $u == "" then {} else {url:$u} end)],allowed_mentions:{parse:[]}}' > "$FILE"
 
 bot() {
-  curl -sS --fail-with-body -H "Authorization: Bot $BOT_TOKEN" -H "User-Agent: DiscordBot (release-post, 1.0)" "$@"
+  curl -sS --fail-with-body --retry 3 -H "Authorization: Bot $BOT_TOKEN" -H "User-Agent: DiscordBot (release-post, 1.0)" "$@"
 }
 
 post_as_bot() {
@@ -36,5 +36,5 @@ fi
 # The test turns the fallback off, so it can't pass through the webhook by mistake.
 if [ -n "${BOT_ONLY:-}" ]; then exit 1; fi
 if [ -z "${WEBHOOK:-}" ]; then echo "No DISCORD_WEBHOOK secret either, so nothing is posted."; exit 1; fi
-curl -sS --fail-with-body -X POST "$WEBHOOK" -H "Content-Type: application/json" --data @"$FILE"
+curl -sS --fail-with-body --retry 3 -X POST "$WEBHOOK" -H "Content-Type: application/json" --data @"$FILE"
 echo "Posted through the webhook."
