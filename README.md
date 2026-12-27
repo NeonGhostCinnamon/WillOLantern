@@ -45,8 +45,8 @@ A small character on the sky card that dresses for your class, takes your race, 
 - **Lantern window**: a small window on the map showing what's ticked and what's going on.
 - **Fishing**: bait, tug and timers on each fish, and where to buy or otherwise get the bait.
 - **More**: players nearby, friends and Free Company; hunt bills; sightseeing; allied societies.
-- **Walking**: right-click a person or monster to walk there. Needs **vnavmesh**.
-- **With automation on**: farm, gather, fish, do FATEs, teleport, repair and hand jobs to other plugins.
+- **Walking**: right-click a person, monster, gathering or fishing spot to walk there. Needs **MappingTheRealm** or **vnavmesh**.
+- **With automation on**: farm, gather, fish, do FATEs, repair and hand jobs to other plugins.
 - **Alerts**: hunt marks and FATEs, and timed fish and nodes before they come up.
 - **Looks**: themes, fonts, seasonal and holiday decorations, your own holidays, and share codes.
 - **Settings search**: type to find any option.

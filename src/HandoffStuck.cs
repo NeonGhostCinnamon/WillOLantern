@@ -38,6 +38,10 @@ public sealed partial class MapSidebarWindow
 
     private string WhyStuck()
     {
+        // A run that reports back says for itself what it's doing.
+        if (GatherIpc.Running)
+            return string.Empty;
+
         if (handedStop == Handoff.WahCatch)
             return WhyWahWaits();
 

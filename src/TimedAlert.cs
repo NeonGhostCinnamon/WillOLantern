@@ -101,6 +101,37 @@ public sealed class TimedAlert
         return new FishTimes.State(up, change is { } left ? TimeSpan.FromSeconds(left * Hour) : null);
     }
 
+    /// <summary>
+    /// For a node item that is only there some of the time: whether it's up, how long until that changes, and how
+    /// much of the window (or of the wait) has gone by, from 0 to 1.
+    /// </summary>
+    public (bool Up, TimeSpan Left, float Gone) Progress(IReadOnlyCollection<uint> nodes)
+    {
+        var hour = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() / 1000.0 / Hour % 24;
+        var up = false;
+        double left = 24, since = 24, gone = 0;
+        foreach (var (start, length) in nodes.SelectMany(Windows))
+        {
+            var into = (hour - start + 24) % 24;
+            if (into < length)
+            {
+                if (!up || length - into > left)
+                    (up, left, gone) = (true, length - into, into / length);
+                continue;
+            }
+
+            if (up)
+                continue;
+
+            left = Math.Min(left, 24 - into);
+            since = Math.Min(since, into - length);
+        }
+
+        if (!up)
+            gone = since / Math.Max(since + left, 0.01);
+        return (up, TimeSpan.FromSeconds(left * Hour), (float)gone);
+    }
+
     public string ItemName(uint id) =>
         data.GetExcelSheet<Item>().GetRowOrDefault(id)?.Name.ExtractText() is { Length: > 0 } name ? name : $"Item {id}";
 

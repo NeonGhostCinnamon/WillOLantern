@@ -37,11 +37,8 @@ public sealed partial class MapSidebarWindow
 
     private IEnumerable<uint> NodeItems(uint nodeBase)
     {
-        if (dataManager.GetExcelSheet<GatheringPointBase>().GetRowOrDefault(nodeBase) is not { } node)
-            return Enumerable.Empty<uint>();
-
         var gathering = dataManager.GetExcelSheet<GatheringItem>();
-        return node.Item.Select(i => gathering.GetRowOrDefault(i.RowId)?.Item.RowId ?? 0).Where(i => i > 0).ToList();
+        return NodeContents.Rows(dataManager, nodeBase).Select(row => gathering.GetRowOrDefault(row)?.Item.RowId ?? 0).Where(i => i > 0).ToList();
     }
 
     // Everything the lists can lead you to: monster drops, gathering items and fish.
@@ -96,7 +93,7 @@ public sealed partial class MapSidebarWindow
         if (gathered.Count > 0)
         {
             var bases = dataManager.GetExcelSheet<GatheringPointBase>()
-                .Where(b => b.Item.Any(i => gathered.Contains(i.RowId))).Select(b => b.RowId).ToHashSet();
+                .Where(b => NodeContents.Rows(dataManager, b.RowId).Any(gathered.Contains)).Select(b => b.RowId).ToHashSet();
             zones.AddRange(dataManager.GetExcelSheet<GatheringPoint>().Where(p => bases.Contains(p.GatheringPointBase.RowId))
                 .Select(p => p.TerritoryType.ValueNullable?.PlaceName.ValueNullable?.Name.ExtractText() ?? string.Empty));
         }

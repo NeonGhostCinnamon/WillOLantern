@@ -35,7 +35,7 @@ public sealed class Extras : IDisposable
     {
         nameof(Configuration.AutomationOn),
         "DiscordWebhook", "CombatStartCommand", "CombatStopCommand", "GatherCommand", "HuntCommand", "FishCommand",
-        "TurnedOn", "TurnedOnSession", "HuntTold", "RunHistory",
+        "TurnedOn", "TurnedOnSession", "HuntTold", "RunHistory", "Selection",
     };
 
     private static readonly HttpClient Web = new() { Timeout = TimeSpan.FromSeconds(10) };
@@ -90,7 +90,7 @@ public sealed class Extras : IDisposable
     /// <summary>A run has just begun: say what would stop it working.</summary>
     public void Started(bool fates)
     {
-        var missing = (Check?.Invoke() ?? new()).Where(l => !l.Ok && l.Title is "vnavmesh" or "Combat plugin" or "Zone mesh")
+        var missing = (Check?.Invoke() ?? new()).Where(l => !l.Ok && l.Title is "vnavmesh" or "MappingTheRealm" or "Combat plugin" or "Zone mesh")
             .Select(l => $"{l.Title}: {l.Detail}").ToList();
         if (fates && !pluginInterface.InstalledPlugins.Any(p => p.InternalName == "TextAdvance" && p.IsLoaded))
             missing.Add("TextAdvance isn't loaded, so talking and hand-ins are up to you.");

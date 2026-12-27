@@ -155,8 +155,14 @@ public sealed class SettingsWindow : IDisposable
         if (ImGui.BeginChild("##nav", new Vector2(S(124), height)))
         {
             ImGui.Dummy(new Vector2(0, S(4)));
+            // With automation off, the tabs with nothing left on them go too.
+            if (config.NoAutomation && tab is >= 6 and <= 8)
+                tab = 0;
             for (var i = 0; i < Tabs.Length; i++)
-                NavRow(i);
+            {
+                if (!(config.NoAutomation && i is >= 6 and <= 8))
+                    NavRow(i);
+            }
 
             if (Updates?.Newer != null)
             {
@@ -201,7 +207,7 @@ public sealed class SettingsWindow : IDisposable
         {
             ImGui.SetWindowFontScale(0.85f);
             ImGui.SetCursorScreenPos(new Vector2(pos.X + S(10), pos.Y + ((rowHeight - ImGui.GetTextLineHeight()) / 2f)));
-            ImGui.TextColored(Theme.AccentText, Tabs[index]);
+            ImGui.TextColored(Theme.AccentText, TabName(index));
             ImGui.SetWindowFontScale(1f);
         }
 
@@ -222,11 +228,14 @@ public sealed class SettingsWindow : IDisposable
             ImGui.SetTooltip("Join the Will-o Discord");
     }
 
+    // All that is left of Farming with automation off is how you travel.
+    private string TabName(int index) => config.NoAutomation && index == 5 ? "Travel" : Tabs[index];
+
     // A card with a pink title that folds it away, remembered between sessions.
     private void Card(string id, string title, Action body)
     {
         // With automation off, the settings that only steer it (and name its plugins) aren't there at all.
-        if (config.NoAutomation && id is "combat" or "hunting" or "care" or "fates" or "gathering" or "handoff")
+        if (config.NoAutomation && id is "history" or "combat" or "hunting" or "care" or "fates" or "gathering" or "gatherskills" or "cordials" or "gatherhandoff" or "handoff")
             return;
 
         var searching = find.Length > 0;
@@ -249,7 +258,7 @@ public sealed class SettingsWindow : IDisposable
             using (SidebarFont.Available ? SidebarFont.Push() : null)
             {
                 ImGui.SetWindowFontScale(0.85f);
-                ImGui.TextColored(Theme.AccentText, searching ? $"{Tabs[tab]}: {title}" : title);
+                ImGui.TextColored(Theme.AccentText, searching ? $"{TabName(tab)}: {title}" : title);
                 ImGui.SetWindowFontScale(1f);
             }
 
@@ -273,9 +282,6 @@ public sealed class SettingsWindow : IDisposable
 
     private void DrawPage()
     {
-        if (config.NoAutomation && find.Length == 0 && tab is >= 5 and <= 8)
-            Theme.Wrapped("Automation is off, so its settings are hidden.", Theme.Muted);
-
         switch (tab)
         {
             case 0:
@@ -319,6 +325,9 @@ public sealed class SettingsWindow : IDisposable
                 break;
             case 7:
                 Card("gathering", "Gathering and fishing", DrawGathering);
+                Card("gatherskills", "Gathering skills", DrawGatherSkills);
+                Card("cordials", "Cordials", DrawCordials);
+                Card("gatherhandoff", "Gathering hand-off", DrawGatherHandoff);
                 break;
             case 8:
                 Card("handoff", "Let another plugin do it", DrawHandoff);
@@ -326,7 +335,7 @@ public sealed class SettingsWindow : IDisposable
             default:
                 Card("alerts", "Hunt marks and FATEs", DrawAlerts);
                 Card("timed", "Timed fish and nodes", DrawTimed);
-                Card("runs", "Runs and tells", DrawRunAlerts);
+                Card("runs", config.NoAutomation ? "Tells" : "Runs and tells", DrawRunAlerts);
                 Card("alarms", "Alarms", () => Alarms?.Invoke());
                 break;
         }
@@ -741,7 +750,7 @@ public sealed class SettingsWindow : IDisposable
     {
         Theme.Wrapped(Configuration.AutomationWarning, Theme.AccentText);
         Check("Turn on automation", config.AutomationOn, v => config.AutomationOn = v);
-        Theme.Wrapped("Adds Farm, Gather, Fish, FATEs, teleporting, repairs and hand-off. Walking to an NPC or monster works either way. Turning it off stops anything running. "
+        Theme.Wrapped("Adds Farm, Gather, Fish, FATEs, repairs and hand-off. Walking to an NPC, monster, gathering or fishing spot works either way. Turning it off stops anything running. "
             + "Lists, map markers and timers work either way.", Theme.Muted);
     }
 
@@ -819,7 +828,7 @@ public sealed class SettingsWindow : IDisposable
                 config.HiddenQuick.Add(key);
         });
 
-        Shows("Teleport (with automation on)", "jump");
+        Shows("Teleport", "jump");
         Shows("Timers", "timers");
         Shows("Pixel self", "self");
         Shows("Tips and updates (?)", "tips");
@@ -915,6 +924,9 @@ public sealed class SettingsWindow : IDisposable
         Check("Draw the route you're travelling", config.ShowRoute, v => config.ShowRoute = v);
         Check("Mark crystals and currents you haven't got yet", config.AutoTickAether, v => config.AutoTickAether = v);
         Check("Show FATE monsters", config.ShowAllMonsters, v => config.ShowAllMonsters = v);
+        // Its usual card is about hunting, which isn't there with automation off.
+        if (config.NoAutomation)
+            Number("Untimed monster dot returns after", config.RespawnSeconds, 15, 600, "%d s", new Configuration().RespawnSeconds, v => config.RespawnSeconds = v);
     }
 
     private void DrawOrderColours()
@@ -970,7 +982,7 @@ public sealed class SettingsWindow : IDisposable
 
         Number("Menu width", config.StatusWidth, 140, 500, "%d", new Configuration().StatusWidth, v => config.StatusWidth = v);
         Number("Menu text size", config.StatusTextSize, 70, 200, "%d%%", new Configuration().StatusTextSize, v => config.StatusTextSize = v);
-        Check("Show the farm goal and session", config.StatusExpanded, v => config.StatusExpanded = v);
+        Check(config.NoAutomation ? "Show this session" : "Show the farm goal and session", config.StatusExpanded, v => config.StatusExpanded = v);
         if (Theme.Button("Reset menu colours"))
         {
             config.StatusBack = config.StatusText = config.StatusAccent = null;
@@ -1148,8 +1160,12 @@ public sealed class SettingsWindow : IDisposable
 
     private void DrawRunAlerts()
     {
-        Check("Sound when a run ends or gets stuck", config.RunSound, v => config.RunSound = v);
         Check("Sound when someone sends you a tell", config.TellSound, v => config.TellSound = v);
+        // Runs are what automation does.
+        if (config.NoAutomation)
+            return;
+
+        Check("Sound when a run ends or gets stuck", config.RunSound, v => config.RunSound = v);
         Field("Discord webhook for finished runs", "##webhook", config.DiscordWebhook, v => config.DiscordWebhook = v);
         Note("Paste your own webhook. It is kept on this computer and left out of settings codes.");
     }
@@ -1159,6 +1175,46 @@ public sealed class SettingsWindow : IDisposable
         Number("Starting amount", config.GatherAmount, 1, 999, "%d", new Configuration().GatherAmount, v => config.GatherAmount = v);
         Number("Give up after", config.GatherMisses, 2, 30, "%d nodes", new Configuration().GatherMisses, v => config.GatherMisses = v);
         Note("Gather gives up after this many nodes in a row without the item you picked.");
+        Check("Stop gathering when your bags are full", config.StopWhenBagsFull, v => config.StopWhenBagsFull = v);
+    }
+
+    private void DrawGatherHandoff()
+    {
+        Order("Gathering", Handoff.Gathering, config.GatherOrder, config.GatherCommand, v => config.GatherCommand = v);
+        Note("Another plugin does the gathering, tried from the top. The skill and cordial settings here are for Lantern's own.");
+    }
+
+    private void DrawCordials()
+    {
+        Check("Drink cordials while gathering", config.GatherCordials, v => config.GatherCordials = v);
+        Note("Uses up cordials from your bags. One is only drunk when all of what it gives back fits.");
+        if (!config.GatherCordials)
+            return;
+
+        foreach (var (id, label) in new (uint, string)[] { (12669, "Hi-Cordial (400 GP)"), (6141, "Cordial (300 GP)"), (16911, "Watered Cordial (150 GP)") })
+        {
+            Check(label, !config.GatherCordialSkip.Contains(id), v =>
+            {
+                if (v)
+                    config.GatherCordialSkip.Remove(id);
+                else
+                    config.GatherCordialSkip.Add(id);
+            });
+        }
+
+        // Neither can pass the other.
+        Number("Minimum GP", config.GatherCordialMin, 0, 2000, "%d GP", 0, v => config.GatherCordialMin = Math.Min(v, config.GatherCordialMax));
+        Number("Maximum GP", config.GatherCordialMax, 0, 2000, "%d GP", 2000, v => config.GatherCordialMax = Math.Max(v, config.GatherCordialMin));
+        Note("A cordial is only drunk while your GP is between these two.");
+    }
+
+    private void DrawGatherSkills()
+    {
+        Check("Use gathering skills", config.GatherSkills, v => config.GatherSkills = v);
+        Note("Picks skills by what you have learned, your GP and the chance shown: reveals hidden items, raises the chance, "
+            + "adds yield and attempts, and works collectables. For Lantern's own gathering, not a hand-off.");
+        Number("Collectability", config.GatherCollectability, 0, 1000, "%d", 0, v => config.GatherCollectability = v);
+        Note("0 aims for the best: the top reward mark, or the maximum for items you reduce.");
     }
 
     private void DrawHandoff()
@@ -1177,9 +1233,10 @@ public sealed class SettingsWindow : IDisposable
         }
 
         ImGui.Dummy(new Vector2(0, S(6)));
-        Order("Gathering", Handoff.Gathering, config.GatherOrder, config.GatherCommand, v => config.GatherCommand = v);
         Order("Hunting (Farm)", Handoff.Hunting, config.HuntOrder, config.HuntCommand, v => config.HuntCommand = v);
-        Order("Fishing", Handoff.Fishing, config.FishOrder, config.FishCommand, v => config.FishCommand = v);
+        Order("Fishing", Handoff.Fishing, config.FishOrder, config.FishCommand, v => config.FishCommand = v,
+            Handoff.FishingOrder(config.FishOrder).Count > 0 ? "WahTools Fishing does it" : null);
+        Note("WahTools also buys missing bait, while its own \"Buy missing bait\" option is on.");
         DrawQuestChoice();
         Note("Choices are tried from the top. The next one is used if a plugin isn't loaded, doesn't know the command, "
              + "or your character hasn't started within 15 seconds. /lantern stop stops it. The favourites queue always uses Lantern.");
@@ -1228,12 +1285,13 @@ public sealed class SettingsWindow : IDisposable
         Note("{quest} becomes the quest's name.");
     }
 
-    private void Order(string label, HandoffTarget[] targets, List<string> order, string command, System.Action<string> setCommand)
+    private void Order(string label, HandoffTarget[] targets, List<string> order, string command, System.Action<string> setCommand,
+        string? whenEmpty = null)
     {
         ImGui.TextColored(Theme.AccentText, label);
         // The dropdown holds the whole list: the ones in use at the top, in the order they're tried.
         var preview = order.Count == 0
-            ? "Will-o-Lantern does it"
+            ? whenEmpty ?? "Will-o-Lantern does it"
             : string.Join(", then ", order.Select(id => Handoff.Find(targets, id).Label));
         ImGui.SetNextItemWidth(-1f);
         if (Chevrons.BeginCombo($"##order{label}", preview, ImGuiComboFlags.HeightLargest))
@@ -1388,6 +1446,13 @@ public sealed class SettingsWindow : IDisposable
     public UpdateChecker? Updates { get; set; }
     public Action? WhatsNew { get; set; }
 
+    /// <summary>Opens on the Gathering tab.</summary>
+    public void ShowGathering()
+    {
+        Open = true;
+        tab = 7;
+    }
+
     /// <summary>Opens on the setup check, unfolded.</summary>
     public void ShowSetup()
     {
@@ -1433,7 +1498,7 @@ public sealed class SettingsWindow : IDisposable
             (setupAt, setupLines) = (System.Environment.TickCount64, Setup());
 
         SetupHeading("Works either way");
-        PluginTiles(setupLines.Where(l => l.Plugin is "vnavmesh" or "WillOMuter"));
+        PluginTiles(setupLines.Where(l => l.Plugin is "vnavmesh" or "MappingTheRealm" or "WillOMuter"));
         foreach (var line in setupLines.Where(l => l.Title == "Zone mesh"))
             CheckRow(FontAwesomeIcon.Map, line.Ok ? "Zone mesh ready" : "Zone mesh still building", line.Ok, line.Detail);
 
@@ -1443,7 +1508,7 @@ public sealed class SettingsWindow : IDisposable
 
         SetupHeading("Automation");
         // One tile each, even when a plugin does two jobs.
-        PluginTiles(setupLines.Where(l => l.Plugin.Length > 0 && l.Plugin is not ("vnavmesh" or "WillOMuter")));
+        PluginTiles(setupLines.Where(l => l.Plugin.Length > 0 && l.Plugin is not ("vnavmesh" or "MappingTheRealm" or "WillOMuter")));
         Theme.Wrapped("Third-party plugins aren't checked by Dalamud. Add them at your own risk.", Theme.AccentText);
 
         SetupHeading("Your character");
@@ -1464,6 +1529,7 @@ public sealed class SettingsWindow : IDisposable
     private static readonly Dictionary<string, (string Repo, string Source)> ThirdParty = new()
     {
         ["WillOMuter"] = ("https://raw.githubusercontent.com/NeonGhostCinnamon/WillOPlugins/HEAD/repo.json", "https://github.com/NeonGhostCinnamon/WillOMuter"),
+        ["MappingTheRealm"] = ("https://love.puni.sh/ment.json", "https://love.puni.sh/ment.json"),
         ["vnavmesh"] = ("https://puni.sh/api/repository/veyn", "https://github.com/awgil/ffxiv_navmesh"),
         ["TextAdvance"] = ("https://raw.githubusercontent.com/NightmareXIV/MyDalamudPlugins/main/pluginmaster.json", "https://github.com/NightmareXIV/TextAdvance"),
         ["RotationSolver"] = ("https://raw.githubusercontent.com/FFXIV-CombatReborn/CombatRebornRepo/main/pluginmaster.json", "https://github.com/FFXIV-CombatReborn/RotationSolverReborn"),
@@ -1550,7 +1616,7 @@ public sealed class SettingsWindow : IDisposable
 
     private static string PluginJob(SetupCheck.Line line) => line.Plugin switch
     {
-        "vnavmesh" => "Walks you there",
+        "vnavmesh" or "MappingTheRealm" => "Walks you there",
         "WillOMuter" => "Muting from the player menu",
         _ => line.Title switch
         {

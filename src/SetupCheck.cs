@@ -13,8 +13,10 @@ public static class SetupCheck
     public static List<Line> Run(Configuration config, Navigation navigation, Farm farm, Gather gather)
     {
         var lines = new List<Line>();
-        var vnav = PluginSwitch.Loaded("vnavmesh");
-        lines.Add(new(vnav, "vnavmesh", vnav ? "Loaded." : "Not loaded. Nothing can move you without it.", "vnavmesh"));
+        // MappingTheRealm is used when it is there; vnavmesh otherwise.
+        var mover = PluginSwitch.Loaded(Mover.Realm) ? Mover.Realm : "vnavmesh";
+        var vnav = PluginSwitch.Loaded(mover);
+        lines.Add(new(vnav, mover, vnav ? "Loaded." : "Neither it nor MappingTheRealm is loaded. Nothing can move you.", mover));
         if (vnav)
         {
             var ready = navigation.Ready;
@@ -65,7 +67,7 @@ public static class SetupCheck
         {
             ("Gathering hand-off", Handoff.Gathering, config.GatherOrder),
             ("Hunting hand-off", Handoff.Hunting, config.HuntOrder),
-            ("Fishing hand-off", Handoff.Fishing, config.FishOrder),
+            ("Fishing hand-off", Handoff.Fishing, Handoff.FishingOrder(config.FishOrder)),
         })
         {
             foreach (var target in order.Where(id => id.Length > 0).Select(id => Handoff.Find(targets, id)).Where(t => t.Plugin.Length > 0))

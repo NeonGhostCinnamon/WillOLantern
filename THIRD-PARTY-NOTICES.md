@@ -12,12 +12,14 @@ because it includes data from projects under that licence and the GPL v3.
 | Data/monster_spawns.csv | FFXIV Teamcraft (https://github.com/ffxiv-teamcraft/ffxiv-teamcraft), `monsters.json`, Copyright (c) 2017 Flavien Normand | MIT (licenses/MIT-FFXIV-Teamcraft.txt) | Converted to CSV, nearby points merged. |
 | Data/monster_spawns.csv (added hunt mark points) | LuminaSupplemental by Critical-Impact (https://github.com/Critical-Impact/LuminaSupplemental), `MobSpawn.csv` | GPL-3.0 (licenses/GPL-3.0.txt) | Hunt mark points only, converted to the same columns. |
 | Data/monster_drops.csv | LuminaSupplemental, `MobDrop.csv` | GPL-3.0 (licenses/GPL-3.0.txt) | None. |
+| Data/node_positions.json | GatherBuddy Reborn (https://github.com/FFXIV-CombatReborn/GatherBuddyReborn), `GatherBuddy/CustomInfo/world_locations.json` | Apache-2.0 (licenses/Apache-2.0.txt) | None, apart from the file name. |
 | images/discord.png | The Discord logo, a trademark of Discord Inc. | Discord brand guidelines | Used only on the button that links to the Discord server. |
 | Nunito-Black.ttf | Nunito font | SIL Open Font License 1.1 (Nunito-OFL.txt) | None. |
 
 Code that learned from other projects:
 
 - Minimap dots (MapOverlay.cs): the minimap sizing values follow MiniMappingway by jaycewhite (https://github.com/jaycewhite/MiniMappingway), MIT (licenses/MIT-MiniMappingway.txt).
+- Picking up hunt bills (BillPickup.cs): the board ids and places, menu lines and Accept button follow Henchman by Knightmore (https://github.com/Knightmore/Henchman), AGPL-3.0 (LICENSE.md).
 - Combat plugin control (CombatBridge.cs): WahTools' approach and Wrath Combo settings were used as a reference (AGPL-3.0, LICENSE.md).
 
 Facts gathered from community wikis:

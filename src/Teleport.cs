@@ -50,9 +50,6 @@ public sealed partial class MapSidebarWindow
 
     private unsafe void TeleportTo(Jump jump)
     {
-        if (Manual)
-            return;
-
         StopAll();
         var teleport = Telepo.Instance();
         var sent = teleport != null && teleport->Teleport(jump.Id, jump.Part);
@@ -66,9 +63,6 @@ public sealed partial class MapSidebarWindow
     // The button beside the search box: pointing at it opens the same places; moving away closes them.
     private void DrawQuickTeleport(float size)
     {
-        if (Manual)
-            return;
-
         var at = ImGui.GetCursorScreenPos();
         var clicked = Theme.IconCircle("##quickjump", FontAwesomeIcon.Question, default, size);
         HideMenu("jump");

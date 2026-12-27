@@ -153,6 +153,7 @@ public sealed partial class MapSidebarWindow
         this.config = config;
         this.seen = seen;
         this.saveConfig = saveConfig;
+        RestoreSelection();
         debugLogger = new MapDebugLogger(log);
         overlay = new MapOverlay(gameGui, objectTable, clientState, dataManager, debugLogger);
     }
@@ -677,6 +678,7 @@ public sealed partial class MapSidebarWindow
         }
 
         DrawSuggestions();
+        DrawElsewhere();
 
         if (!config.HasRightClicked)
             Theme.Wrapped("Tip: right-click an entry for more options", Theme.Muted);
@@ -820,6 +822,7 @@ public sealed partial class MapSidebarWindow
         // A job asked of WahTools couldn't be shown or stopped from here after a reload, so it ends now.
         if (handedStop == Handoff.WahCatch)
             Handoff.Stop(handedStop, commands, log);
+        GatherIpc.Cancel(null, log);
         // Gives TextAdvance back and stops the fighting.
         stoppedHere = true;
         Fates.Stop();
@@ -1162,10 +1165,13 @@ public sealed partial class MapSidebarWindow
         }
 
         Show("Timers##panelshow", config.PanelShowTimers, v => config.PanelShowTimers = v);
-        Show("Hunt bills##panelshow", config.PanelShowBills, v => config.PanelShowBills = v);
+        // Bills and the farm and gather buttons only appear with automation on.
+        if (!Manual)
+            Show("Hunt bills##panelshow", config.PanelShowBills, v => config.PanelShowBills = v);
         Show("What's ticked##panelshow", config.PanelShowTicked, v => config.PanelShowTicked = v);
-        Show("Farm, Gather and Unselect buttons##panelshow", config.PanelShowButtons, v => config.PanelShowButtons = v);
-        Show("Last run##panelshow", config.PanelShowSummary, v => config.PanelShowSummary = v);
+        Show(Manual ? "Move to and Unselect buttons##panelshow" : "Farm, Gather and Unselect buttons##panelshow", config.PanelShowButtons, v => config.PanelShowButtons = v);
+        if (!Manual)
+            Show("Last run##panelshow", config.PanelShowSummary, v => config.PanelShowSummary = v);
         Show("This session##panelshow", config.StatusExpanded, v => config.StatusExpanded = v);
     }
 
@@ -1251,6 +1257,8 @@ public sealed partial class MapSidebarWindow
                     RowNote($"{group[0].Name} \u00b7 have {SessionStats.Carried(item)}", PanelMuted, "items", "Item notes");
                     if (fishing)
                         DrawFishTip(item);
+                    else if (!Manual)
+                        DrawFallback(item, ItemsAt(group));
                 });
             }
 
@@ -1584,10 +1592,19 @@ public sealed partial class MapSidebarWindow
             && g[0].Category == EntityCategory.Fishing && wants.TryGetValue(k, out var w) && w.Items.Count > 0);
         var jobs = (monsters.Count > 0 ? 1 : 0) + (nodes.Count > 0 ? 1 : 0) + (fates.Count > 0 ? 1 : 0) + (spot != null ? 1 : 0);
         var icons = selectedGroups.Count > 1 ? 1 : 0;
+        // Without automation, walking to the nearest ticked gathering or fishing spot is the one job.
+        var walk = !Manual ? new List<MapEntity>()
+            : spot == null ? nodes : nodes.Concat(groupedEntities[spot]).ToList();
+        if (Manual)
+            jobs = walk.Count > 0 ? 1 : 0;
         var each = new Vector2(Math.Max((ImGui.GetContentRegionAvail().X - (icons * (icon + space)) - ((jobs - 1) * space)) / Math.Max(jobs, 1), 40f * scale), 0f);
 
-        if (Manual)
-            jobs = 0;
+        if (walk.Count > 0)
+        {
+            if (Theme.Button("Move to", each, on: true))
+                MoveTo(walk);
+            ImGui.SameLine();
+        }
 
         if (!Manual && monsters.Count > 0)
         {
@@ -2149,6 +2166,13 @@ public sealed partial class MapSidebarWindow
             RunRow($"{gather.Got} of {gather.Amount}", $"gather:{gather.Wanted}", gather.Amount, 1, "items");
             if (gather.Next != 0)
                 PanelLine($"then {ItemTitle(gather.Next)}", PanelMuted, "items", "Item notes");
+
+            // The backup for a hidden item can be picked or changed while it runs.
+            var wanted = gather.Wanted;
+            var holding = ticked.FirstOrDefault(g => g[0].Category is EntityCategory.Mining or EntityCategory.Botany
+                && ItemsAt(g).Contains(wanted));
+            if (holding != null)
+                DrawFallback(wanted, ItemsAt(holding));
         }
         else if (fish.Active && fish.Wanted != 0)
         {
@@ -2797,6 +2821,8 @@ public sealed partial class MapSidebarWindow
         FashionTick();
         EquipTick();
         PurchaseTick();
+        BillPickUpTick();
+        SaveSelection();
         Patrol.Tick();
         ErrandTick();
         AlarmTick();
@@ -3322,7 +3348,11 @@ public sealed partial class MapSidebarWindow
         var from = objectTable.LocalPlayer?.Position ?? default;
         var message = target.Stop == Handoff.WahCatch
             ? Handoff.Catch(target, job.Fish, ItemName, log)
-            : Handoff.Send(target, job.Command, job.Placeholder, job.Value, commands, log);
+            // The gathering ones take your whole list where they can; otherwise their chat command.
+            : (Array.IndexOf(Handoff.Gathering, target) >= 0 && Handoff.Loaded(target)
+                ? GatherIpc.Start(target, job.Fish, item => SessionStats.Carried(item), ItemName, log)
+                : null)
+            ?? Handoff.Send(target, job.Command, job.Placeholder, job.Value, commands, log);
         navStatus = message;
         if (!message.StartsWith("Handed", StringComparison.Ordinal))
         {
@@ -3339,11 +3369,30 @@ public sealed partial class MapSidebarWindow
             switcher.Claim(target.Plugin);
         lastBusy = DateTime.UtcNow;
         lastSpot = from;
-        if (target.Acts)
+        // A run that reports back needs no watching for movement: it may be waiting for a timed node or GP.
+        if (target.Acts && !GatherIpc.Running)
             awaiting = (target, from, busy, DateTime.UtcNow.AddSeconds(StartSeconds));
         else
             choices.Clear();
         return true;
+    }
+
+    private DateTime gatherAsk;
+
+    private void WatchGatherRun()
+    {
+        if (DateTime.UtcNow < gatherAsk)
+            return;
+
+        gatherAsk = DateTime.UtcNow.AddSeconds(2);
+        var (ended, status) = GatherIpc.Poll(log);
+        navStatus = status;
+        if (!ended)
+            return;
+
+        handedStop = handedPlugin = string.Empty;
+        switcher.ReleaseSoon();
+        switcher.Say?.Invoke(status);
     }
 
     // Waits for a plugin being turned on, and notices when a job done by one turned on here has gone quiet.
@@ -3382,6 +3431,12 @@ public sealed partial class MapSidebarWindow
                 TryNext();
             }
 
+            return;
+        }
+
+        if (GatherIpc.Running)
+        {
+            WatchGatherRun();
             return;
         }
 
@@ -3473,8 +3528,19 @@ public sealed partial class MapSidebarWindow
             return;
 
         var wanted = items is { Count: > 0 } ? items : nodes.Count > 0 ? ItemsAt(nodes) : new List<uint>();
-        if (!own && nodes.Count > 0 && HandOver(Handoff.Gathering, config.GatherOrder, config.GatherCommand, "{item}",
-                wanted.Count > 0 ? ItemName(wanted[0]) : string.Empty, () => StartGather(nodes, items, count, true)))
+        var ticked = items?.Select(i => (i, itemAmounts.GetValueOrDefault(i, count))).ToList() ?? new();
+        var order = config.GatherOrder;
+        // With Lantern's skills off, a hidden item goes to a plugin that can reveal it.
+        if (!config.GatherSkills && items?.Any(i => NodeContents.IsHidden(dataManager, i)) == true && order.FirstOrDefault() is not ("chill" or "gbr"))
+        {
+            var doers = Handoff.Gathering.Where(t => t.Id is "chill" or "gbr" && (Handoff.Loaded(t) || PluginSwitch.Installed(t.Plugin)))
+                .OrderByDescending(t => t.Id == "chill").Select(t => t.Id).ToList();
+            if (doers.Count > 0)
+                order = doers.Concat(order.Where(id => !doers.Contains(id))).Append(string.Empty).ToList();
+        }
+
+        if (!own && nodes.Count > 0 && HandOver(Handoff.Gathering, order, config.GatherCommand, "{item}",
+                wanted.Count > 0 ? ItemName(wanted[0]) : string.Empty, () => StartGather(nodes, items, count, true), ticked))
             return;
 
         if (!own)
@@ -3499,13 +3565,13 @@ public sealed partial class MapSidebarWindow
         if (Manual)
             return;
 
-        if (!own && HandOver(Handoff.Fishing, config.FishOrder, config.FishCommand, "{item}",
+        if (!own && HandOver(Handoff.Fishing, Handoff.FishingOrder(config.FishOrder), config.FishCommand, "{item}",
                 items.Count > 0 ? ItemName(items[0]) : string.Empty, () => StartFish(spot, items, count, true),
                 items.Select(i => (i, itemAmounts.GetValueOrDefault(i, count))).ToList()))
             return;
 
         if (!own)
-            SuggestHandoff(config.FishOrder, "fish");
+            SuggestHandoff(Handoff.FishingOrder(config.FishOrder), "fish");
 
         stoppedHere = true;
         StopAll();
@@ -3546,10 +3612,10 @@ public sealed partial class MapSidebarWindow
                 if (dataManager.GetExcelSheet<Lumina.Excel.Sheets.FishingSpot>().GetRowOrDefault(id) is { } water)
                     found.AddRange(water.Item.Select(i => i.RowId));
             }
-            else if (dataManager.GetExcelSheet<Lumina.Excel.Sheets.GatheringPointBase>().GetRowOrDefault(id) is { } node)
+            else
             {
                 var gathering = dataManager.GetExcelSheet<Lumina.Excel.Sheets.GatheringItem>();
-                found.AddRange(node.Item.Select(i => gathering.GetRowOrDefault(i.RowId)?.Item.RowId ?? 0));
+                found.AddRange(NodeContents.Rows(dataManager, id).Select(row => gathering.GetRowOrDefault(row)?.Item.RowId ?? 0));
             }
         }
 
@@ -3604,13 +3670,18 @@ public sealed partial class MapSidebarWindow
         foreach (var item in items)
         {
             var ticked = want.Items.Contains(item);
-            var changed = ImGui.Checkbox($"{LevelTag(item)}{ItemName(item)}##{key}{item}", ref ticked);
-            if (group[0].Category == EntityCategory.Fishing)
+            var fishing = group[0].Category == EntityCategory.Fishing;
+            var changed = fishing
+                ? ImGui.Checkbox($"{LevelTag(item)}{ItemName(item)}##{key}{item}", ref ticked)
+                : DrawGatherRow(group, key, item, ref ticked);
+            if (fishing)
             {
                 if (ImGui.IsItemHovered())
                     DrawFishTooltip(item);
                 DrawFishContext(group, key, item);
             }
+            if (ticked && !fishing && !Manual)
+                DrawFallback(item, items);
             if (!changed)
                 continue;
 
@@ -3725,9 +3796,10 @@ public sealed partial class MapSidebarWindow
         }
     }
 
-    // People and monsters: walking to these stays when automation is off.
+    // People, monsters, gathering and fishing spots: walking to these stays when automation is off. Gathering and fishing don't.
     private static bool MayWalk(EntityCategory category) => category is EntityCategory.Npc or EntityCategory.Monster
-        or EntityCategory.HuntMark or EntityCategory.Vendor or EntityCategory.Repair or EntityCategory.CardPlayer;
+        or EntityCategory.HuntMark or EntityCategory.Vendor or EntityCategory.Repair or EntityCategory.CardPlayer
+        or EntityCategory.Mining or EntityCategory.Botany or EntityCategory.Fishing;
 
     // A walk to a spot that isn't on the list, such as a quest giver: tracked like any other, so it has Pause and Stop.
     private void WalkTo(string name, System.Numerics.Vector3 at)
@@ -3737,7 +3809,7 @@ public sealed partial class MapSidebarWindow
             ? new List<MapEntity> { new() { Category = EntityCategory.Npc, Name = name, DataId = 0, World = at } }
             : null;
         movePaused = false;
-        navStatus = movingGroup != null ? $"Moving to {name}." : "vnavmesh could not start a route.";
+        navStatus = movingGroup != null ? $"Moving to {name}." : "Couldn't start a route.";
     }
 
     private void MoveTo(List<MapEntity> group)
@@ -3895,6 +3967,7 @@ public sealed partial class MapSidebarWindow
         markJob = null;
         errand = null;
         purchase = null;
+        boards = null;
         equipQueue.Clear();
         stoppedHere = true;
         Patrol.Stop();
@@ -4025,7 +4098,7 @@ public sealed partial class MapSidebarWindow
     // Pause and stop along the bottom while something runs.
     private void DrawPanelControls()
     {
-        var handed = Handing || Patrol.Active || repairing.Active;
+        var handed = Handing || Patrol.Active || repairing.Active || boards != null;
         var job = farm.Name != null || gather.Active || fish.Active || attune.Active || Fates.Active || movingGroup != null;
         if (!job && !handed)
             return;
@@ -4053,6 +4126,9 @@ public sealed partial class MapSidebarWindow
             stoppedHere = true;
             StopAll();
         }
+
+        if (gather.Active && Theme.LinkButton("##panelgathersettings", FontAwesomeIcon.Cog, "Gathering settings", width: width))
+            settings.ShowGathering();
     }
 
     private void TogglePause(bool paused)

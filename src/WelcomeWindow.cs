@@ -13,6 +13,21 @@ public sealed class WelcomeWindow
     // Newest first. Add an entry at the top with each release; only the top one is shown.
     private static readonly (string Version, (FontAwesomeIcon Icon, string Head, string Text)[] Lines)[] Changes =
     {
+        ("1.0.4", new[]
+        {
+            (FontAwesomeIcon.Search, "Search", "Every gatherable item, in every zone"),
+            (FontAwesomeIcon.Leaf, "Gathering lists", "Icons and timers, hidden items included"),
+            (FontAwesomeIcon.MapMarkerAlt, "Faster gathering", "Flies to the nodes, bonus ones first"),
+            (FontAwesomeIcon.Magic, "Gathering skills", "Lantern reveals, boosts and collects for you"),
+            (FontAwesomeIcon.ExchangeAlt, "Backup item", "What to take while a hidden one is missing"),
+            (FontAwesomeIcon.MugHot, "Cordials", "Drunk between your lowest and highest GP"),
+            (FontAwesomeIcon.Fish, "Fishing", "WahTools takes it, bait and all"),
+            (FontAwesomeIcon.Share, "Hand-off", "Your whole list goes to the other plugin"),
+            (FontAwesomeIcon.Crosshairs, "Hunt bills", "Picks them up and takes you to each mark"),
+            (FontAwesomeIcon.Save, "Your ticks", "Back after a reload or a crash"),
+            (FontAwesomeIcon.LocationArrow, "Teleport", "Works without automation"),
+            (FontAwesomeIcon.ShoePrints, "Walking", "To fishing and gathering spots too"),
+        }),
         ("1.0.3", new[]
         {
             (FontAwesomeIcon.Tshirt, "Fashion report", "This week's lists, in the Toolbox"),
@@ -248,13 +263,17 @@ public sealed class WelcomeWindow
         if (Environment.TickCount64 - countedAt > 1000 && settings.Setup != null)
         {
             countedAt = Environment.TickCount64;
-            var names = settings.Setup().Select(l => l.Plugin).Where(n => n.Length > 0 && (!config.NoAutomation || n is "vnavmesh" or "WillOMuter"))
+            var names = settings.Setup().Select(l => l.Plugin).Where(n => n.Length > 0 && (!config.NoAutomation || n is "vnavmesh" or "MappingTheRealm" or "WillOMuter"))
                 .Distinct().ToList();
             counted = $" ({names.Count(PluginSwitch.Loaded)} of {names.Count} on)";
         }
 
         return text + counted;
     }
+
+    // Lines about automated features, by heading; left out for those who keep automation off.
+    private static readonly System.Collections.Generic.HashSet<string> Automated = new()
+        { "Faster gathering", "Gathering skills", "Backup item", "Cordials", "Fishing", "Hand-off" };
 
     // Only what the latest version added.
     private void DrawChanges()
@@ -267,7 +286,7 @@ public sealed class WelcomeWindow
         var room = ImGui.GetMainViewport().Size.Y - (220f * ImGuiHelpers.GlobalScale);
         if (ImGui.BeginChild("##changes", new Vector2(0f, Math.Min(changesTall, room))))
         {
-            Lines(newest.Lines);
+            Lines(Array.FindAll(newest.Lines, l => !config.NoAutomation || !Automated.Contains(l.Head)));
             changesTall = ImGui.GetCursorPosY();
         }
 

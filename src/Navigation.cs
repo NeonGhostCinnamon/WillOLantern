@@ -3,22 +3,14 @@ using System.Linq;
 using System.Numerics;
 using Dalamud.Game.ClientState.Conditions;
 using Dalamud.Plugin;
-using Dalamud.Plugin.Ipc;
 using Dalamud.Plugin.Services;
 
 namespace MapSidebar;
 
-/// <summary>Walks or flies to a map entry through the vnavmesh plugin, called the same way WillOWorker calls it.</summary>
+/// <summary>Walks or flies to a map entry through MappingTheRealm or vnavmesh.</summary>
 public sealed class Navigation
 {
-    private readonly ICallGateSubscriber<bool> isReady;
-    private readonly ICallGateSubscriber<Vector3, bool, float, bool> moveCloseTo;
-    private readonly ICallGateSubscriber<object> stop;
-    private readonly ICallGateSubscriber<bool> pathfinding;
-    private readonly ICallGateSubscriber<bool> running;
-    private readonly ICallGateSubscriber<List<Vector3>> waypoints;
-    private readonly ICallGateSubscriber<Vector3, bool, float, Vector3?> pointOnFloor;
-    private readonly ICallGateSubscriber<Vector3, float, float, Vector3?> nearestPoint;
+    private readonly Mover mover;
     private readonly IObjectTable objectTable;
     private readonly ICondition condition;
     private readonly IPluginLog log;
@@ -43,14 +35,7 @@ public sealed class Navigation
         this.config = config;
         this.clientState = clientState;
         this.data = data;
-        isReady = pluginInterface.GetIpcSubscriber<bool>("vnavmesh.Nav.IsReady");
-        moveCloseTo = pluginInterface.GetIpcSubscriber<Vector3, bool, float, bool>("vnavmesh.SimpleMove.PathfindAndMoveCloseTo");
-        stop = pluginInterface.GetIpcSubscriber<object>("vnavmesh.Path.Stop");
-        pointOnFloor = pluginInterface.GetIpcSubscriber<Vector3, bool, float, Vector3?>("vnavmesh.Query.Mesh.PointOnFloor");
-        nearestPoint = pluginInterface.GetIpcSubscriber<Vector3, float, float, Vector3?>("vnavmesh.Query.Mesh.NearestPoint");
-        pathfinding = pluginInterface.GetIpcSubscriber<bool>("vnavmesh.SimpleMove.PathfindInProgress");
-        running = pluginInterface.GetIpcSubscriber<bool>("vnavmesh.Path.IsRunning");
-        waypoints = pluginInterface.GetIpcSubscriber<List<Vector3>>("vnavmesh.Path.ListWaypoints");
+        mover = new Mover(pluginInterface, log);
         this.objectTable = objectTable;
         this.condition = condition;
         this.log = log;
@@ -94,7 +79,7 @@ public sealed class Navigation
         }
 
         takingOff = null;
-        return moveCloseTo.InvokeFunc(destination, ShouldFly(), 3f);
+        return mover.Move(destination, ShouldFly(), 3f);
     }
 
     /// <summary>
@@ -111,7 +96,7 @@ public sealed class Navigation
             takingOff = null;
             mountingUp = null;
             climbing = null;
-            if (!moveCloseTo.InvokeFunc(destination, false, 3f))
+            if (!mover.Move(destination, false, 3f))
                 return;
 
             landing = Destination = destination;
@@ -140,8 +125,8 @@ public sealed class Navigation
             return false;
 
         // Set off on foot straight away and summon the mount on the move.
-        if (!pathfinding.InvokeFunc() && !running.InvokeFunc())
-            moveCloseTo.InvokeFunc(destination, false, 3f);
+        if (!mover.Pathfinding() && !mover.Running())
+            mover.Move(destination, false, 3f);
         Destination = destination;
         Stuck = false;
         unstickTries = 0;
@@ -188,7 +173,7 @@ public sealed class Navigation
                 if (player.Position.Y >= climbTo - 3f || climbing.ElapsedMilliseconds > 4000)
                 {
                     climbing = null;
-                    moveCloseTo.InvokeFunc(destination, ShouldFly(), 3f);
+                    mover.Move(destination, ShouldFly(), 3f);
                 }
 
                 still.Restart();
@@ -232,7 +217,7 @@ public sealed class Navigation
                 if (condition[ConditionFlag.InFlight] || takingOff.ElapsedMilliseconds > 2000)
                 {
                     takingOff = null;
-                    moveCloseTo.InvokeFunc(destination, ShouldFly(), 3f);
+                    mover.Move(destination, ShouldFly(), 3f);
                 }
                 else if (sinceJump.ElapsedMilliseconds > 700)
                 {
@@ -243,7 +228,7 @@ public sealed class Navigation
                 return;
             }
 
-            if (sinceTravelCheck.ElapsedMilliseconds > 2000 && running.InvokeFunc() && !condition[ConditionFlag.InCombat]
+            if (sinceTravelCheck.ElapsedMilliseconds > 2000 && mover.Running() && !condition[ConditionFlag.InCombat]
                 && Vector3.Distance(player.Position, destination) > Math.Max(config.MountDistance, 15))
             {
                 sinceTravelCheck.Restart();
@@ -260,7 +245,7 @@ public sealed class Navigation
                 }
             }
 
-            if (!running.InvokeFunc() || Vector3.Distance(player.Position, lastSpot) > 1.5f)
+            if (!mover.Running() || Vector3.Distance(player.Position, lastSpot) > 1.5f)
             {
                 lastSpot = player.Position;
                 still.Restart();
@@ -271,7 +256,7 @@ public sealed class Navigation
                 return;
 
             still.Restart();
-            stop.InvokeAction();
+            mover.Stop();
             if (++unstickTries > 3)
             {
                 log.Information("Stuck on the way to {0}; giving up.", destination);
@@ -291,11 +276,11 @@ public sealed class Navigation
                 climbTo = player.Position.Y + (25f * unstickTries);
                 climbing = System.Diagnostics.Stopwatch.StartNew();
                 log.Information("[Move] Flew into something; climbing {0} yalms to get over it.", 25 * unstickTries);
-                moveCloseTo.InvokeFunc(player.Position with { Y = climbTo }, true, 1f);
+                mover.Move(player.Position with { Y = climbTo }, true, 1f);
                 return;
             }
 
-            moveCloseTo.InvokeFunc(destination, ShouldFly(), 3f);
+            mover.Move(destination, ShouldFly(), 3f);
         }
         catch (Exception ex)
         {
@@ -317,8 +302,8 @@ public sealed class Navigation
 
         try
         {
-            if (!isReady.InvokeFunc())
-                return "vnavmesh is still building this zone's mesh.";
+            if (!mover.IsReady())
+                return $"{mover.Name} is still building this zone's mesh.";
 
             var destination = target.World;
 
@@ -326,15 +311,15 @@ public sealed class Navigation
             if (target.Category is EntityCategory.Monster or EntityCategory.HuntMark or EntityCategory.Mining or EntityCategory.Botany)
             {
                 var ground = target.Category is EntityCategory.Monster or EntityCategory.HuntMark
-                    ? nearestPoint.InvokeFunc(destination, 10f, 40f)
+                    ? mover.Nearest(destination, 10f, 40f)
                     : null;
                 // Look at the recorded height first, so a cliff top or roof above the spot isn't picked.
                 if (target.Category is EntityCategory.Monster or EntityCategory.HuntMark)
-                    ground ??= pointOnFloor.InvokeFunc(destination with { Y = destination.Y + 30f }, false, 6f);
+                    ground ??= mover.Floor(destination with { Y = destination.Y + 30f }, false, 6f);
                 else
-                    ground ??= nearestPoint.InvokeFunc(destination with { Y = player.Position.Y }, 10f, 40f);
-                ground ??= pointOnFloor.InvokeFunc(destination with { Y = 1024f }, false, 6f);
-                ground ??= nearestPoint.InvokeFunc(destination with { Y = player.Position.Y }, 40f, 2048f);
+                    ground ??= mover.Nearest(destination with { Y = player.Position.Y }, 10f, 40f);
+                ground ??= mover.Floor(destination with { Y = 1024f }, false, 6f);
+                ground ??= mover.Nearest(destination with { Y = player.Position.Y }, 40f, 2048f);
                 if (ground == null)
                     return $"No walkable ground found near {target.Name}.";
 
@@ -344,12 +329,12 @@ public sealed class Navigation
             var fly = condition[ConditionFlag.InFlight];
             var started = SummonMount(destination) || Go(destination);
             log.Information("Move to '{0}' at {1} (fly={2}): {3}.", target.Name, destination, fly, started);
-            return started ? $"Moving to {target.Name}." : "vnavmesh could not start a route.";
+            return started ? $"Moving to {target.Name}." : $"{mover.Name} could not start a route.";
         }
         catch (Exception ex)
         {
             log.Warning(ex, "Move to '{0}' failed.", target.Name);
-            return "Move to needs the vnavmesh plugin.";
+            return "Move to needs MappingTheRealm or vnavmesh.";
         }
     }
 
@@ -361,7 +346,7 @@ public sealed class Navigation
 
         try
         {
-            var ahead = waypoints.InvokeFunc();
+            var ahead = mover.Waypoints();
             if (ahead is { Count: > 0 })
                 return ahead;
         }
@@ -378,7 +363,7 @@ public sealed class Navigation
     {
         get
         {
-            try { return isReady.InvokeFunc(); }
+            try { return mover.IsReady(); }
             catch (Exception) { return false; }
         }
     }
@@ -388,7 +373,7 @@ public sealed class Navigation
     {
         get
         {
-            try { return mountingUp != null || takingOff != null || pathfinding.InvokeFunc() || running.InvokeFunc(); }
+            try { return mountingUp != null || takingOff != null || mover.Pathfinding() || mover.Running(); }
             catch (Exception) { return false; }
         }
     }
@@ -399,7 +384,7 @@ public sealed class Navigation
         try
         {
             Destination = destination;
-            moveCloseTo.InvokeFunc(destination, false, 0.5f);
+            mover.Move(destination, false, 0.5f);
         }
         catch (Exception ex) { log.Warning(ex, "Move failed."); }
     }
@@ -420,13 +405,13 @@ public sealed class Navigation
             takingOff = null;
             mountingUp = null;
             climbing = null;
-            stop.InvokeAction();
+            mover.Stop();
             return "Stopped.";
         }
         catch (Exception ex)
         {
             log.Warning(ex, "Stopping vnavmesh failed.");
-            return "Move to needs the vnavmesh plugin.";
+            return "Move to needs MappingTheRealm or vnavmesh.";
         }
     }
 }

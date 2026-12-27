@@ -184,7 +184,7 @@ public sealed class Configuration : IPluginConfiguration
     /// <summary>People on your in-game blacklist are left out of the Players tab.</summary>
     public bool HideBlacklisted { get; set; } = true;
 
-    /// <summary>Walking, teleporting, fighting, gathering and hand-off. Off until you turn it on yourself.</summary>
+    /// <summary>Fighting, gathering, fishing, repairs and hand-off. Off until you turn it on yourself.</summary>
     public bool AutomationOn { get; set; }
 
     /// <summary>Lists, markers and timers only.</summary>
@@ -520,6 +520,23 @@ public sealed class Configuration : IPluginConfiguration
     /// <summary>Nodes without the wanted item, in a row, before Gather gives up.</summary>
     public int GatherMisses { get; set; } = 8;
 
+    /// <summary>Lantern's own gathering uses gathering skills.</summary>
+    public bool GatherSkills { get; set; } = true;
+
+    /// <summary>Collectability to raise a collectable to before taking it; 0 is the best.</summary>
+    public int GatherCollectability { get; set; }
+
+    /// <summary>Drink cordials while Lantern gathers.</summary>
+    public bool GatherCordials { get; set; }
+
+    /// <summary>A cordial is only drunk while your GP is between these two.</summary>
+    public int GatherCordialMin { get; set; }
+
+    public int GatherCordialMax { get; set; } = 2000;
+
+    /// <summary>Cordials to leave alone, by item id.</summary>
+    public HashSet<uint> GatherCordialSkip { get; set; } = new();
+
     /// <summary>Settings cards folded away.</summary>
     public HashSet<string> CollapsedCards { get; set; } = new();
 
@@ -530,6 +547,12 @@ public sealed class Configuration : IPluginConfiguration
     public bool TimedAlertSound { get; set; }
     public int AlertLeadMinutes { get; set; } = 3;
     public List<WatchedItem> Watched { get; set; } = new();
+
+    /// <summary>What to gather instead, by the item that isn't always there.</summary>
+    public Dictionary<uint, uint> GatherFallback { get; set; } = new();
+
+    /// <summary>What is ticked in the lists, kept as it changes.</summary>
+    public SavedSelection Selection { get; set; } = new();
     public Dictionary<uint, DateTime> TimedTold { get; set; } = new();
 
     public List<ShoppingItem> Shopping { get; set; } = new();

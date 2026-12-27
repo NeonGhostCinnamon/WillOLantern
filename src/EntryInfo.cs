@@ -135,17 +135,13 @@ public static class EntryInfo
 
     private static IEnumerable<string?> NodeItems(List<uint> baseIds, IDataManager data)
     {
-        var bases = data.GetExcelSheet<GatheringPointBase>();
         var gathering = data.GetExcelSheet<GatheringItem>();
         var items = data.GetExcelSheet<Item>();
         foreach (var id in baseIds)
         {
-            if (bases.GetRowOrDefault(id) is not { } node)
-                continue;
-
-            foreach (var slot in node.Item.Where(i => i.RowId != 0))
+            foreach (var row in NodeContents.Rows(data, id))
             {
-                if (gathering.GetRowOrDefault(slot.RowId) is { } entry)
+                if (gathering.GetRowOrDefault(row) is { } entry)
                     yield return items.GetRowOrDefault(entry.Item.RowId)?.Name.ExtractText();
             }
         }

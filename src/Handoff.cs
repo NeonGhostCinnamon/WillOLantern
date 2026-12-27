@@ -80,6 +80,10 @@ public static class Handoff
     /// <summary>Ends a job, by chat command or by asking WahTools.</summary>
     public static void Stop(string stop, ICommandManager commands, IPluginLog log)
     {
+        // A list handed over through a plugin's own calls is stopped the same way.
+        if (GatherIpc.Cancel(stop == "/gatherchill stop" ? "chill" : stop == "/gatherbuddy auto off" ? "gbr" : string.Empty, log))
+            return;
+
         if (stop != WahCatch)
         {
             commands.ProcessCommand(stop);
@@ -135,6 +139,11 @@ public static class Handoff
 
     public static HandoffTarget Find(HandoffTarget[] targets, string id) =>
         targets.FirstOrDefault(t => t.Id == id) ?? targets[0];
+
+    /// <summary>Your fishing choices; with none made, WahTools takes it where it is installed, as it also buys the
+    /// bait. Picking Will-o-Lantern in the list keeps it here.</summary>
+    public static List<string> FishingOrder(List<string> chosen) =>
+        chosen.Count == 0 && PluginSwitch.Installed("WahTools") ? new List<string> { "wah" } : chosen;
 
     public static bool Loaded(HandoffTarget target) =>
         target.Plugin.Length == 0

@@ -19,7 +19,7 @@ namespace MapSidebar;
 /// Gathers the selected mining and botany nodes: goes to the closest one that is up, switches to the right job,
 /// gathers it until it is gone, then goes on to the next.
 /// </summary>
-public sealed class Gather
+public sealed partial class Gather
 {
     private const float InteractDistance = 3.5f;
     private const float AreaReached = 30f;
@@ -124,6 +124,10 @@ public sealed class Gather
         jobByBase = points.GroupBy(p => p.DataId)
             .ToDictionary(g => g.Key, g => g.First().Category == EntityCategory.Mining ? Miner : Botanist);
         visited.Clear();
+        leg = null;
+        legs = 0;
+        spot = null;
+        looked.Clear();
         skipped.Clear();
         refused.Clear();
         noGearset.Clear();
@@ -183,6 +187,10 @@ public sealed class Gather
             return;
         }
 
+        if (!condition[ConditionFlag.InCombat] && !condition[ConditionFlag.ExecutingGatheringAction]
+            && !condition[ConditionFlag.BetweenAreas] && Drink())
+            return;
+
         if (condition[ConditionFlag.Gathering])
         {
             if (navigation.Busy)
@@ -192,6 +200,7 @@ public sealed class Gather
         }
 
         clicks = 0;
+        worked = 0;
         if (refused.Count > 0 && DateTime.UtcNow >= retryAt)
         {
             skipped.ExceptWith(refused);
@@ -227,19 +236,37 @@ public sealed class Gather
         var sheet = data.GetExcelSheet<GatheringPoint>();
         var node = objectTable
             .Where(o => o.ObjectKind == ObjectKind.GatheringPoint && o.IsTargetable && !skipped.Contains(o.GameObjectId))
-            .Select(o => (Object: o, Base: sheet.GetRowOrDefault(o.BaseId)?.GatheringPointBase.RowId ?? 0))
+            .Select(o => (Object: o, Point: sheet.GetRowOrDefault(o.BaseId)))
+            .Select(n => (n.Object, Base: n.Point?.GatheringPointBase.RowId ?? 0, Bonus: HasBonus(n.Point)))
             .Where(n => jobByBase.TryGetValue(n.Base, out var job) && !noGearset.Contains(job))
             .OrderBy(n => Rank(n.Base))
+            // With four or more nodes about, the plain ones wait while one with a bonus is up. They are still taken
+            // when nothing else is, which is what brings the others back.
+            .ThenBy(n => !n.Bonus && NodeSpots.Of(data, n.Base, log).Count >= 4 ? 1 : 0)
             .ThenBy(n => Flat(n.Object.Position))
             .FirstOrDefault();
 
         if (node.Object != null)
         {
+            leg = null;
+            spot = null;
+            if (node.Bonus && heading != node.Object.GameObjectId)
+                log.Information("[Gather] The next node has a bonus.");
             Approach(node.Object, jobByBase[node.Base], player.ClassJob.RowId, Flat(node.Object.Position), player.Position.Y);
             return;
         }
 
         // Nothing up nearby: go to the closest selected area that hasn't been checked.
+        var spots = points.Where(p => !noGearset.Contains(jobByBase[p.DataId])).ToList();
+        if (GoToKnownSpot(spots, player.ClassJob.RowId, Flat))
+            return;
+
+        if (spots.Count == 1 && LookAround(spots[0], Flat))
+        {
+            area = spots[0];
+            return;
+        }
+
         var level = navigation.Destination is not { } goal || Math.Abs(player.Position.Y - goal.Y) <= 10f;
         if (area == null || (Flat(area.World) <= AreaReached && level) || areaTries >= 3 || navigation.Stuck)
         {
@@ -272,11 +299,25 @@ public sealed class Gather
         navigation.MoveTo(new[] { area });
     }
 
+    private static bool HasBonus(GatheringPoint? point)
+    {
+        if (point is not { } node)
+            return false;
+
+        foreach (var bonus in node.GatheringPointBonus)
+        {
+            if (bonus.RowId != 0)
+                return true;
+        }
+
+        return false;
+    }
+
     /// <summary>False while a gearset is being changed for the area being started on or arrived at.</summary>
     private unsafe bool OnRightClass(uint current, Func<Vector3, float> away)
     {
         // Far from the next area there is no hurry; getting off the mount would only break the journey.
-        if (area != null && away(area.World) > ChangeWithin)
+        if (area != null && away(spot ?? area.World) > ChangeWithin)
             return true;
 
         var next = area ?? points.Where(p => !noGearset.Contains(jobByBase[p.DataId]))
@@ -427,6 +468,9 @@ public sealed class Gather
     // Takes one item from the open node: the first that isn't a shard, crystal or cluster, if there is one.
     private unsafe void UseNode()
     {
+        if (Collectable())
+            return;
+
         if (condition[ConditionFlag.ExecutingGatheringAction] || lastClick.ElapsedMilliseconds < 1500)
             return;
 
@@ -436,6 +480,10 @@ public sealed class Gather
 
         var addon = (AtkUnitBase*)pointer.Address;
         if (!addon->IsReady)
+            return;
+
+        NewNode();
+        if (Reveal(addon))
             return;
 
         var slot = -1;
@@ -474,9 +522,26 @@ public sealed class Gather
                     break;
             }
 
-            if (found < 0 && ++misses >= config.GatherMisses)
+            // Meanwhile, what was picked for a node that should have it.
+            var instead = false;
+            foreach (var target in targets.Where(t => !Done(t)))
             {
-                finished = $"Gather stopped: nothing you ticked was in the last {config.GatherMisses} nodes.";
+                if (found >= 0)
+                    break;
+                if (!config.GatherFallback.TryGetValue(target.Item, out var other) || !NodeHolds(target.Item))
+                    continue;
+
+                for (var i = 0; i < 8 && found < 0 && 6 + (i * 11) < addon->AtkValuesCount; i++)
+                {
+                    if (addon->AtkValues[6 + (i * 11)].UInt % 1000000 == other)
+                        (found, instead) = (i, true);
+                }
+            }
+
+            // Items that only turn up sometimes are given five times as long.
+            if (found < 0 && ++misses >= config.GatherMisses * (MayBeMissing() ? 5 : 1))
+            {
+                finished = $"Gather stopped: nothing you ticked was in the last {misses} nodes.";
                 addon->Close(true);
                 Stop();
                 return;
@@ -485,6 +550,11 @@ public sealed class Gather
             if (found >= 0)
                 misses = 0;
             slot = found;
+            fallingBack = instead;
+        }
+        else
+        {
+            fallingBack = false;
         }
 
         // Nothing to take, or clicking isn't getting anywhere: leave this node.
@@ -497,11 +567,20 @@ public sealed class Gather
             return;
         }
 
+        // No GP is spent on the stand-in: it is wanted for showing the hidden one.
+        if (!fallingBack && Boost(addon, slot))
+        {
+            clicks--;
+            return;
+        }
+
         lastClick.Restart();
         Problem = string.Empty;
         var value = new AtkValue { Type = AtkValueType.Int, Int = slot };
         addon->FireCallback(1, &value, true);
     }
+
+    private bool fallingBack;
 
     private void CloseNode()
     {

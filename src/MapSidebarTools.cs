@@ -21,9 +21,10 @@ public sealed partial class MapSidebarWindow
     private string zoneSearch = string.Empty;
     private List<(string What, uint Territory)> zoneFound = new();
 
-    private unsafe void GoDo(uint zone, Action run)
+    // Fetching bills and walking to their marks stay with automation off.
+    private unsafe void GoDo(uint zone, Action run, bool evenManual = false)
     {
-        if (Manual)
+        if (Manual && !evenManual)
             return;
 
         StopAll();
@@ -377,12 +378,30 @@ public sealed partial class MapSidebarWindow
         StartFarm(monsters, own: true);
     });
 
+    private void WalkToMark(uint zone, uint monster) => GoDo(zone, () =>
+    {
+        var monsters = MapDataSource.Load(zone, dataManager, log)
+            .Where(e => e.Category == EntityCategory.Monster && e.DataId == monster && e.HasPosition).ToList();
+        if (monsters.Count == 0)
+            navStatus = "Lantern has no spawn spots for that one there.";
+        else
+            MoveTo(monsters);
+    }, evenManual: true);
+
     private void TargetRow(string text, string id, uint zone, uint monster, int left)
     {
         if (zone != 0)
         {
-            if (ZoneButton(zone, "Farm", id))
+            if (Manual)
+            {
+                if (Theme.SmallButton($"{(zone == clientState.TerritoryType ? "Move to" : "Teleport & move")}##{id}"))
+                    WalkToMark(zone, monster);
+            }
+            else if (ZoneButton(zone, "Farm", id))
+            {
                 FarmIn(zone, monster, left);
+            }
+
             ImGui.SameLine();
         }
 
@@ -407,6 +426,14 @@ public sealed partial class MapSidebarWindow
             if (ImGui.IsItemHovered())
                 ImGui.SetTooltip("Henchman picks up and does the bills ticked above.");
             return;
+        }
+
+        if (OpenBoards().Count > 0)
+        {
+            if (Theme.LinkButton("##pickup", Dalamud.Interface.FontAwesomeIcon.Scroll, boards != null ? "Picking up..." : "Pick up bills"))
+                PickUpBills();
+            if (ImGui.IsItemHovered())
+                ImGui.SetTooltip("Goes to the hunt boards and takes every bill you haven't got. It doesn't fight.");
         }
 
         var any = false;
@@ -737,18 +764,13 @@ public sealed partial class MapSidebarWindow
             }
         }
 
-        var items = dataManager.GetExcelSheet<GatheringItem>().Where(g => g.Item.RowId is > 0 and < 1_000_000)
-            .Select(g => (g.RowId, Name: dataManager.GetExcelSheet<Item>().GetRowOrDefault(g.Item.RowId)?.Name.ExtractText() ?? string.Empty))
-            .Where(g => Match(g.Name)).Take(20).ToDictionary(g => g.RowId, g => g.Name);
-        if (items.Count > 0)
+        // Every mined, picked or fished item, in every zone it comes from.
+        foreach (var (name, places) in Gatherables().Where(g => Match(g.Name)))
         {
-            var bases = dataManager.GetExcelSheet<GatheringPointBase>()
-                .Select(b => (b.RowId, Item: b.Item.Select(x => x.RowId).FirstOrDefault(items.ContainsKey)))
-                .Where(b => items.ContainsKey(b.Item)).ToDictionary(b => b.RowId, b => items[b.Item]);
-            foreach (var point in dataManager.GetExcelSheet<GatheringPoint>())
+            foreach (var place in places)
             {
-                if (bases.TryGetValue(point.GatheringPointBase.RowId, out var what))
-                    Add(what, point.TerritoryType.RowId);
+                if (!results.Contains((name, place.Zone)))
+                    results.Add((name, place.Zone));
             }
         }
 

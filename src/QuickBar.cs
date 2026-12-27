@@ -33,7 +33,7 @@ public sealed partial class MapSidebarWindow
     {
         var usual = new[] { "jump", "timers", "self", "tips", "cog" }.Concat(config.QuickButtons.Select(b => b.Id)).ToList();
         var order = config.QuickOrder.Where(usual.Contains).Concat(usual).Distinct().ToList();
-        var shown = order.Where(k => (k != "jump" || !Manual) && (k == "cog" || !config.HiddenQuick.Contains(k))).ToList();
+        var shown = order.Where(k => k == "cog" || !config.HiddenQuick.Contains(k)).ToList();
 
         // Side by side and centred, going on to another row when the window is too narrow.
         var gap = ImGui.GetStyle().ItemSpacing.X;

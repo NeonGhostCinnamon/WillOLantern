@@ -2,6 +2,23 @@
 
 The section for the version being released is what appears on the GitHub release, in the plugin installer and on Discord.
 
+## 1.0.4
+
+- Search finds every mined, picked and fished item in every zone, with a button to teleport there
+- Gathering lists: hidden items like Titanium Ore are listed, with icons for hidden, aetherial reduction, collectable and "appears sometimes"
+- Timed items have a timer round the tick box, and hovering an item says when it's up and where else to get it
+- Gather flies straight to the nodes (positions from GatherBuddy Reborn), and takes bonus nodes first where there are four or more
+- Lantern's own gathering uses skills: reveals hidden items, raises the chance, adds yield and attempts, and works collectables
+- Pick a backup item to gather while a hidden or "sometimes" one isn't there
+- Auto cordials between a minimum and maximum GP (off until you turn it on)
+- A Gathering tab in Settings, with a link to it on the Lantern window while gathering
+- Fishing goes to WahTools when it is installed and you haven't picked otherwise; it buys the bait too
+- Gathering hand-off gives GatherBuddy Reborn and Gather & Chill your whole ticked list with amounts
+- Hunt bills: pick them up from their boards and move to each mark, without any fighting
+- What you had ticked comes back after a reload or a crash
+- With automation off: teleport, walk to gathering and fishing spots, and its settings stay out of sight
+- Walking uses MappingTheRealm when it is loaded, and vnavmesh otherwise
+
 ## 1.0.3
 
 - Tools is now the Toolbox: it opens and closes, and starts closed. Teleport stays on the button above the search box
