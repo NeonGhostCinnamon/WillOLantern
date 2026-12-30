@@ -10,7 +10,7 @@ using Dalamud.Plugin.Services;
 namespace MapSidebar;
 
 /// <summary>
-/// The plugin that does the walking: MappingTheRealm when it is loaded, vnavmesh otherwise. MappingTheRealm's names
+/// The plugin that does the walking: vnavmesh, or MappingTheRealm when that is picked or is the only one loaded. MappingTheRealm's names
 /// and types are read from its 2.0.0.4 registration; it has no "stop this far short" and no list of waypoints, and a
 /// route it can't find is given to vnavmesh when that is loaded too.
 /// </summary>
@@ -36,8 +36,11 @@ public sealed class Mover
     private bool chosen;
     private DateTime chosenAt;
 
-    public Mover(IDalamudPluginInterface api, IPluginLog log)
+    private readonly Func<bool> preferRealm;
+
+    public Mover(IDalamudPluginInterface api, IPluginLog log, Func<bool> preferRealm)
     {
+        this.preferRealm = preferRealm;
         this.api = api;
         this.log = log;
         vReady = api.GetIpcSubscriber<bool>("vnavmesh.Nav.IsReady");
@@ -68,9 +71,20 @@ public sealed class Mover
             chosenAt = DateTime.UtcNow;
             var loaded = api.InstalledPlugins.Any(p => p.InternalName == Realm && p.IsLoaded);
             vnavLoaded = api.InstalledPlugins.Any(p => p.InternalName == "vnavmesh" && p.IsLoaded);
-            if (loaded != chosen)
-                log.Information("[Move] Walking with {0}.", loaded ? Realm : "vnavmesh");
-            return chosen = loaded;
+            var use = loaded && (preferRealm() || !vnavLoaded);
+            if (use != chosen)
+            {
+                // Whatever the old one was doing ends with the change.
+                next = null;
+                wanted = null;
+                if (chosen && loaded)
+                    rStop.InvokeAction();
+                if (vnavLoaded)
+                    vStop.InvokeAction();
+                log.Information("[Move] Walking with {0}.", use ? Realm : "vnavmesh");
+            }
+
+            return chosen = use;
         }
     }
 

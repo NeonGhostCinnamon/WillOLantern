@@ -87,8 +87,17 @@ public sealed partial class MapSidebarWindow
             return (hours * 3600) + (long.Parse(clock.Groups[2].Value) * 60) + long.Parse(clock.Groups[3].Value);
         }
 
-        var minutes = Regex.Match(text, @"(\d+)\s*min", RegexOptions.IgnoreCase);
-        return minutes.Success ? long.Parse(minutes.Groups[1].Value) * 60 : null;
+        // Otherwise in units, as "22h 31m" or "31 min".
+        long total = 0;
+        var found = false;
+        foreach (Match part in Regex.Matches(text, @"(\d+)\s*(h(?:ours?|rs?)?|m(?:in(?:ute)?s?)?|s(?:ec(?:ond)?s?)?)(?![a-z])", RegexOptions.IgnoreCase))
+        {
+            var unit = char.ToLowerInvariant(part.Groups[2].Value[0]);
+            total += long.Parse(part.Groups[1].Value) * (unit == 'h' ? 3600 : unit == 'm' ? 60 : 1);
+            found = true;
+        }
+
+        return found ? total : null;
     }
 
     private static unsafe void ReadTexts(AtkUldManager* manager, List<string> lines, int depth)

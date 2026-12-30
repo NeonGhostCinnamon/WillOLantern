@@ -203,7 +203,8 @@ public sealed class SeenMonsters
     private void Learn(uint territory, string name, Timed timed, DateTime now)
     {
         var seconds = (int)Math.Round((now - timed.When).TotalSeconds);
-        if (seconds < 3)
+        // Quicker than this is another of its kind standing where it lived, not the same one back.
+        if (seconds < Soonest)
             return;
 
         var key = Key(territory, timed.NameId);
@@ -217,9 +218,38 @@ public sealed class SeenMonsters
         log.Information("[Dead] Timed {0}: back after {1} s; now using {2} s.", name, seconds, (int)Learned(territory, timed.NameId)!.Value.TotalSeconds);
     }
 
+    private const int Soonest = 15;
+
+    // The lowest level this monster has been seen at here, or 0.
+    private int LevelOf(uint nameId) => sightings.Concat(Bundled.Value)
+        .Where(s => s.Territory == deathsTerritory && s.NameId == nameId && s.Level > 0).Select(s => s.Level).DefaultIfEmpty(0).Min();
+
+    // For one not timed yet. The lowest levels come back quickly; otherwise the timed monster here nearest its level
+    // is the best guess, then the middle of what has been timed in this zone.
+    private TimeSpan Estimate(uint nameId)
+    {
+        var level = LevelOf(nameId);
+        if (level is > 0 and <= 5)
+            return TimeSpan.FromSeconds(26);
+        var zone = $"{deathsTerritory}:";
+        var timed = memory.Times.Where(t => t.Key.StartsWith(zone, StringComparison.Ordinal))
+            .SelectMany(t => t.Value).Where(s => s >= Soonest).Order().ToList();
+        if (level > 0)
+        {
+            var near = memory.Times.Where(t => t.Key.StartsWith(zone, StringComparison.Ordinal) && t.Value.Any(s => s >= Soonest))
+                .Select(t => (Id: uint.Parse(t.Key[zone.Length..]), Seconds: t.Value.Where(s => s >= Soonest).Order().ElementAt((t.Value.Count(s => s >= Soonest) - 1) / 2)))
+                .Select(t => (t.Seconds, Level: LevelOf(t.Id))).Where(t => t.Level > 0)
+                .OrderBy(t => Math.Abs(t.Level - level)).ToList();
+            if (near.Count > 0)
+                return TimeSpan.FromSeconds(near[0].Seconds);
+        }
+
+        return timed.Count > 0 ? TimeSpan.FromSeconds(timed[timed.Count / 2]) : Down;
+    }
+
     // The middle one of the measured times, or null when this monster hasn't been timed.
-    private TimeSpan? Learned(uint territory, uint nameId) => memory.Times.TryGetValue(Key(territory, nameId), out var samples) && samples.Count > 0
-        ? TimeSpan.FromSeconds(samples.Order().ElementAt((samples.Count - 1) / 2))
+    private TimeSpan? Learned(uint territory, uint nameId) => memory.Times.TryGetValue(Key(territory, nameId), out var samples) && samples.Any(s => s >= Soonest)
+        ? TimeSpan.FromSeconds(samples.Where(s => s >= Soonest).Order().ElementAt((samples.Count(s => s >= Soonest) - 1) / 2))
         : null;
 
     private void SaveMemory()
@@ -237,7 +267,7 @@ public sealed class SeenMonsters
     // How long this one's spot stays off the map, and whether that is a known time or a guess.
     private (TimeSpan Down, bool Known) Away(uint nameId) => MarkRank(nameId) == 1
         ? (MarkDown, true)
-        : Learned(deathsTerritory, nameId) is { } learned ? (learned, true) : (Down, false);
+        : Learned(deathsTerritory, nameId) is { } learned ? (learned, true) : (Estimate(nameId), false);
 
     // The earliest and latest an A or S rank can be back after dying.
     private (TimeSpan From, TimeSpan To) Window(byte rank, uint nameId)
@@ -302,11 +332,12 @@ public sealed class SeenMonsters
             if (!group.Any(e => e.DataId == death.NameId))
                 continue;
 
-            var (down, known) = Away(death.NameId);
+            var (down, _) = Away(death.NameId);
             if (now - death.When >= down)
                 continue;
 
-            var wait = known ? (down - (now - death.When), down) : (TimeSpan.Zero, TimeSpan.Zero);
+            // One not timed yet counts down from the usual wait, so there's still a ring to watch.
+            var wait = (down - (now - death.When), down);
             // There is only one of a hunt mark, so all its possible spots go, until it is seen again.
             if (hunt)
             {

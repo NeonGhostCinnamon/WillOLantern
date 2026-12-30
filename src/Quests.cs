@@ -133,7 +133,7 @@ public sealed partial class MapSidebarWindow
         if (ImGui.IsItemHovered())
         {
             overlay.Pointed.Add(quest.At);
-            ImGui.SetTooltip("Right-click for details");
+            Hint.Text("Right-click for details");
         }
         MenuDock.Next();
         if (ImGui.BeginPopupContextItem($"##questinfo{quest.Row}"))
@@ -141,6 +141,7 @@ public sealed partial class MapSidebarWindow
             using var plain = Fonts.Plain();
             DrawQuestInfo(quest);
             plain?.Dispose();
+            Hint.MenuRow();
             ImGui.EndPopup();
         }
 
@@ -148,14 +149,14 @@ public sealed partial class MapSidebarWindow
         if (Theme.AccentIcon($"##quest{quest.Row}", FontAwesomeIcon.MapMarkerAlt, Theme.Muted, Theme.AccentText, button))
             GoToQuest(quest);
         if (ImGui.IsItemHovered())
-            ImGui.SetTooltip("Go there");
+            Hint.Text("Go there");
         if (!Manual && CanHandOff(quest.Row))
         {
             ImGui.SameLine(0f, 4f * scale);
             if (Theme.AccentIcon($"##questdo{quest.Row}", FontAwesomeIcon.Play, Theme.Muted, Theme.AccentText, button))
                 HandOffQuest(quest.Row, quest.Name);
             if (ImGui.IsItemHovered())
-                ImGui.SetTooltip($"Do it with {QuestDoer}");
+                Hint.Text($"Do it with {QuestDoer}");
         }
 
         ImGui.SetCursorPos(start);

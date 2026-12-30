@@ -13,8 +13,9 @@ public static class SetupCheck
     public static List<Line> Run(Configuration config, Navigation navigation, Farm farm, Gather gather)
     {
         var lines = new List<Line>();
-        // MappingTheRealm is used when it is there; vnavmesh otherwise.
-        var mover = PluginSwitch.Loaded(Mover.Realm) ? Mover.Realm : "vnavmesh";
+        // vnavmesh, unless MappingTheRealm is picked or is the only one there.
+        var mover = PluginSwitch.Loaded(Mover.Realm) && (config.WalkWithRealm || !PluginSwitch.Loaded("vnavmesh"))
+            ? Mover.Realm : "vnavmesh";
         var vnav = PluginSwitch.Loaded(mover);
         lines.Add(new(vnav, mover, vnav ? "Loaded." : "Neither it nor MappingTheRealm is loaded. Nothing can move you.", mover));
         if (vnav)
@@ -49,6 +50,13 @@ public static class SetupCheck
         var asker = PluginSwitch.Loaded("Questionable");
         lines.Add(new(true, "Questionable (quests)", asker ? "Loaded."
             : "Optional. Lantern only walks you to a quest without it.", "Questionable"));
+
+        // Only for the delivery buttons in the Toolbox.
+        var satisfy = PluginSwitch.Loaded("vsatisfy");
+        var hasSatisfy = PluginSwitch.Installed("vsatisfy");
+        lines.Add(new(satisfy || !hasSatisfy || config.AutoTogglePlugins, "Custom deliveries", satisfy ? "Loaded."
+            : !hasSatisfy ? "Not installed; it's optional. Lantern lists your clients without it."
+            : config.AutoTogglePlugins ? "Off, and will be turned on when needed." : "Installed but off.", "vsatisfy"));
 
         var muter = PluginSwitch.Loaded("WillOMuter") || PluginSwitch.Loaded("WillOMuterTest");
         lines.Add(new(true, "Will-o-Muter (muting)", muter ? "Loaded."

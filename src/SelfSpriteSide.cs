@@ -62,7 +62,7 @@ public static partial class SelfSprite
     private static Dictionary<(int X, int Y), Vector3> Profile(Figure f, Palette p)
     {
         var race = Math.Clamp(f.Race, 1, 8);
-        var drawing = Find(f.Job, f.Female, f.Armed);
+        var drawing = InHand(f);
         var plain = Find(f.Job, f.Female, false);
         var cells = new Dictionary<(int X, int Y), Vector3>();
         if (drawing == null || plain == null)

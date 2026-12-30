@@ -219,8 +219,6 @@ public sealed partial class MapSidebarWindow
     // In the retainer timer's right-click menu.
     private void DrawBellChoice()
     {
-        ImGui.TextColored(Theme.Muted, "Which summoning bell");
-        ImGui.Separator();
         var choice = Math.Clamp(config.BellChoice, 0, BellChoices.Length - 1);
         ImGui.SetNextItemWidth(ImGui.GetFontSize() * 10f);
         if (Chevrons.BeginCombo("##bellchoice", BellChoices[choice]))

@@ -116,7 +116,7 @@ public sealed partial class MapSidebarWindow
         if (!DrawToolboxBar())
             return;
 
-        foreach (var section in ExtraOrder().Where(s => !config.HiddenLists.Contains(s) && (config.ShowEmptyLists || HasSomething(s))))
+        foreach (var section in ExtraOrder().Where(s => !config.HiddenLists.Contains(s) && (config.ShowEmptyLists || HasSomething(s)) && !NothingLeft(s)))
         {
             switch (section)
             {
@@ -167,12 +167,23 @@ public sealed partial class MapSidebarWindow
                     break;
 
                 case "timers":
-                    if (Header($"Timers{TimerSoon()} ({config.ListTimers.Count + config.Countdowns.Count})###timers", section))
+                    flashCount = TimerRowWarning();
+                    var timersOpen = Header($"Timers{TimerSoon()} ({config.ListTimers.Count + config.Countdowns.Count})###timers", section);
+                    flashCount = false;
+                    if (timersOpen)
                         DrawTimerSection();
                     break;
 
                 case "fashion":
                     DrawFashionSection();
+                    break;
+
+                case "treasure":
+                    DrawTreasureRow(section);
+                    break;
+
+                case "deliveries":
+                    DrawDeliveryRow(section);
                     break;
 
                 case "zones":
@@ -186,6 +197,7 @@ public sealed partial class MapSidebarWindow
             }
         }
 
+        CloseBox();
         DragSection();
     }
 
@@ -213,12 +225,60 @@ public sealed partial class MapSidebarWindow
         RowWord(word, FlashGold);
     }
 
+    // Right-click on the bar: what shows in the Toolbox and what flashes.
+    private void ToolboxMenu()
+    {
+        MenuDock.Next();
+        if (!ImGui.BeginPopupContextItem("##toolboxmenu"))
+            return;
+
+        using var plain = Fonts.Plain();
+        MenuTitle("Toolbox");
+        void Tick(string label, bool value, Action<bool> set)
+        {
+            if (ImGui.Checkbox(label, ref value))
+            {
+                set(value);
+                saveConfig();
+            }
+        }
+
+        MenuPart("Rows");
+        Tick("Hide finished rows until they're available again", config.HideFinishedTools, v => config.HideFinishedTools = v);
+        foreach (var (id, name) in SettingsWindow.SidebarLists)
+        {
+            if (!ExtraOrder().Contains(id))
+                continue;
+
+            Tick($"{name}##tool{id}", !config.HiddenLists.Contains(id), show =>
+            {
+                if (show)
+                    config.HiddenLists.Remove(id);
+                else
+                    config.HiddenLists.Add(id);
+            });
+        }
+
+        MenuPart("Flash");
+        Tick("New Fashion Report, on this bar", config.FlashToolbox, v => config.FlashToolbox = v);
+        Tick("Fashion report count", config.FlashFashion, v => config.FlashFashion = v);
+        Tick("Treasure map ready", config.FlashTreasure, v => config.FlashTreasure = v);
+        Tick("Custom deliveries left", config.FlashDeliveries, v => config.FlashDeliveries = v);
+        ImGui.Separator();
+        if (MenuRow(FontAwesomeIcon.Cog, "All list settings"))
+            settings.ShowLists();
+        plain?.Dispose();
+        Hint.MenuRow();
+        ImGui.EndPopup();
+    }
+
     // The bar that opens and closes the tools. It flashes while closed if there's a new Fashion Report inside.
     private bool DrawToolboxBar()
     {
         ImGui.Dummy(new Vector2(0f, 3f * Dalamud.Interface.Utility.ImGuiHelpers.GlobalScale));
         ImGui.SetNextItemOpen(config.ToolboxOpen);
         var open = Chevrons.Header("Toolbox###toolbox");
+        ToolboxMenu();
         if (open != config.ToolboxOpen)
         {
             config.ToolboxOpen = open;
@@ -227,6 +287,8 @@ public sealed partial class MapSidebarWindow
 
         if (!open && FashionNew && config.FlashToolbox && !config.HiddenLists.Contains("fashion"))
             FlashRow("New fashion report");
+        else if (!open && config.FlashTreasure && !config.HiddenLists.Contains("treasure") && MapReady())
+            FlashRow("Treasure map ready");
         return open;
     }
 
@@ -256,8 +318,12 @@ public sealed partial class MapSidebarWindow
     // The tools and your tabs in the order you put them.
     private List<string> ExtraOrder()
     {
-        var all = new[] { "favourites", "sets", "shopping", "bills", "societies", "log", "fashion", "relic", "zones", "timers" }.Concat(config.ExtraTabs.Select(t => $"tab:{t.Id}")).ToList();
-        return config.ExtraOrder.Where(all.Contains).Concat(all).Distinct().ToList();
+        var all = new[] { "favourites", "sets", "shopping", "bills", "societies", "log", "fashion", "treasure", "deliveries", "relic", "zones", "timers" }.Concat(config.ExtraTabs.Select(t => $"tab:{t.Id}")).ToList();
+        var order = config.ExtraOrder.Where(all.Contains).Concat(all).Distinct().ToList();
+        // An order saved before deliveries came: they go under Treasure maps, not at the bottom.
+        if (!config.ExtraOrder.Contains("deliveries") && order.Remove("deliveries"))
+            order.Insert(order.IndexOf("treasure") + 1, "deliveries");
+        return order;
     }
 
     // In an entry's right-click menu.
@@ -363,20 +429,27 @@ public sealed partial class MapSidebarWindow
     }
 
     // Farms so many of a monster once you are in its zone.
-    private void FarmIn(uint zone, uint monster, int amount) => GoDo(zone, () =>
+    private void FarmIn(uint zone, uint monster, int amount)
     {
-        var monsters = MapDataSource.Load(zone, dataManager, log)
-            .Where(e => e.Category == EntityCategory.Monster && e.DataId == monster && e.HasPosition).ToList();
-        if (monsters.Count == 0)
-        {
-            navStatus = "Lantern has no spawn spots for that one there.";
+        var name = dataManager.GetExcelSheet<Lumina.Excel.Sheets.BNpcName>().GetRowOrDefault(monster)?.Singular.ExtractText() ?? "a bill mark";
+        if (Offer($"Hunt {name} \u00d7{amount}", () => FarmIn(zone, monster, amount), zone, travels: true))
             return;
-        }
 
-        huntAmounts[monsters[0].Name] = amount;
-        huntDrops.Remove(monsters[0].Name);
-        StartFarm(monsters, own: true);
-    });
+        GoDo(zone, () =>
+        {
+            var monsters = MapDataSource.Load(zone, dataManager, log)
+                .Where(e => e.Category == EntityCategory.Monster && e.DataId == monster && e.HasPosition).ToList();
+            if (monsters.Count == 0)
+            {
+                navStatus = "Lantern has no spawn spots for that one there.";
+                return;
+            }
+
+            huntAmounts[monsters[0].Name] = amount;
+            huntDrops.Remove(monsters[0].Name);
+            StartFarm(monsters, own: true);
+        });
+    }
 
     private void WalkToMark(uint zone, uint monster) => GoDo(zone, () =>
     {
@@ -424,7 +497,8 @@ public sealed partial class MapSidebarWindow
             if (Theme.LinkButton("##bills", Dalamud.Interface.FontAwesomeIcon.Scroll, "Do ticked bills"))
                 DoBillsWithHenchman();
             if (ImGui.IsItemHovered())
-                ImGui.SetTooltip("Henchman picks up and does the bills ticked above.");
+                Hint.Text("Henchman picks up and does the bills ticked above.");
+            HandoffCog("bills", "Henchman");
             return;
         }
 
@@ -433,7 +507,7 @@ public sealed partial class MapSidebarWindow
             if (Theme.LinkButton("##pickup", Dalamud.Interface.FontAwesomeIcon.Scroll, boards != null ? "Picking up..." : "Pick up bills"))
                 PickUpBills();
             if (ImGui.IsItemHovered())
-                ImGui.SetTooltip("Goes to the hunt boards and takes every bill you haven't got. It doesn't fight.");
+                Hint.Text("Goes to the hunt boards and takes every bill you haven't got. It doesn't fight.");
         }
 
         var any = false;
@@ -539,7 +613,40 @@ public sealed partial class MapSidebarWindow
         }
     }
 
-    private void DoBillsWithHenchman() => WithHenchman("/henchman OnYourMark", "your hunt bills");
+    private void DoBillsWithHenchman()
+    {
+        LogBills();
+        WithHenchman("/henchman OnYourMark", "your hunt bills");
+    }
+
+    // What the game says about each board's bill, for working out why one was passed over.
+    private unsafe void LogBills()
+    {
+        var hunts = MobHunt.Instance();
+        if (hunts == null)
+            return;
+
+        var orders = dataManager.GetSubrowExcelSheet<MobHuntOrder>();
+        foreach (var type in dataManager.GetExcelSheet<MobHuntOrderType>())
+        {
+            var index = (byte)type.RowId;
+            if (type.RowId >= 22)
+                continue;
+
+            var offered = hunts->AvailableMarkId[index];
+            var kills = new List<string>();
+            if (offered > 0 && orders.TryGetRow(type.OrderStart.RowId + offered - 1u, out var marks))
+            {
+                foreach (var mark in marks)
+                    kills.Add($"{hunts->GetKillCount(index, (byte)mark.SubrowId)}/{mark.NeededKills}");
+            }
+
+            log.Information("[Hunt] Bill {0} ({1}): unlocked {2}, held {3}, offered {4}, taken {5}, kills {6}", index,
+                type.EventItem.ValueNullable?.Name.ExtractText() ?? "?", hunts->IsMarkBillUnlocked(index),
+                hunts->IsMarkBillObtained(index), hunts->GetAvailableHuntOrderRowId(index),
+                hunts->GetObtainedHuntOrderRowId(index), string.Join(" ", kills));
+        }
+    }
 
     // Hands Henchman a job by its command, turning it on first if need be, so Stop ends it too.
     private void WithHenchman(string command, string what)
@@ -564,13 +671,9 @@ public sealed partial class MapSidebarWindow
         why = "its task library wasn't found";
         try
         {
-            var loaded = AppDomain.CurrentDomain.GetAssemblies();
-            foreach (var henchman in loaded.Where(a => a.GetName().Name == "Henchman"))
+            foreach (var library in HenchmanLibraries())
             {
-                var context = System.Runtime.Loader.AssemblyLoadContext.GetLoadContext(henchman);
-                var runner = loaded.FirstOrDefault(a => a.GetName().Name == "Underlings"
-                        && System.Runtime.Loader.AssemblyLoadContext.GetLoadContext(a) == context)
-                    ?.GetType("Underlings.TaskManager.TaskRunner");
+                var runner = library.GetType("Underlings.TaskManager.TaskRunner");
                 if (runner?.GetField("TaskDescription")?.GetValue(null) is not List<string> steps)
                     continue;
 
@@ -659,11 +762,11 @@ public sealed partial class MapSidebarWindow
             if (Theme.LinkButton("##log", Dalamud.Interface.FontAwesomeIcon.Book, "Class log"))
                 WithHenchman("/henchman BumpOnALog Class", "your class hunting log");
             if (ImGui.IsItemHovered())
-                ImGui.SetTooltip("Henchman does the current rank of the class you're on.");
+                Hint.Text("Henchman does the current rank of the class you're on.");
             if (Theme.LinkButton("##gclog", Dalamud.Interface.FontAwesomeIcon.Flag, "Grand Company log"))
                 WithHenchman("/henchman BumpOnALog GC false", "your Grand Company hunting log");
             if (ImGui.IsItemHovered())
-                ImGui.SetTooltip("Henchman does the current Grand Company rank, without the marks inside duties.");
+                Hint.Text("Henchman does the current Grand Company rank, without the marks inside duties.");
             return;
         }
 

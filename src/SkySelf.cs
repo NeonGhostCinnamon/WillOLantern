@@ -403,6 +403,32 @@ public sealed partial class MapSidebarWindow
 
     private bool selfNoHat;
 
+    // Where the sprite's top left corner goes and how big its cells are. Anything worn is placed from this too,
+    // so that it moves with the character to the very pixel.
+    private (Vector2 From, float Cell) SelfOrigin(Vector2 at, float pixel, SelfPose pose)
+    {
+        var time = ImGui.GetTime();
+        var (doing, into) = (pose.Doing, pose.Into);
+        var working = pose.Work != SelfWork.None;
+        var struck = working && pose.Work != SelfWork.Fish && SelfStruck(into) && doing != SelfDoing.Cheer && !selfDead
+            && pose.Work != SelfWork.Cards;
+
+        // Whole screen pixels to a cell, so it stays crisp; feet on the same ground at any size.
+        var cell = Math.Max(1f, MathF.Round(pixel * 0.68f));
+        // A slow one-cell bob, or a jump.
+        var bob = pose.Walking && !pose.Flying ? (int)(into * 8) % 2 == 1 ? -cell : 0f
+            : pose.Flying || selfSitting || doing is SelfDoing.Sit or SelfDoing.Sleep || time % 1.6 < 0.8 ? 0f : cell;
+        var jump = pose.Flying ? 0f : SelfJump(time);
+        if (jump > 0f)
+            bob = -MathF.Round(jump * pixel);
+        // A blow is a lunge the way it faces.
+        var lunge = struck || (doing == SelfDoing.Swing && into % 0.8 >= 0.4) ? (pose.Left ? -2f : 2f) * cell : 0f;
+        var from = new Vector2(MathF.Round(at.X + (SelfWide * pixel / 2f) - (SelfSprite.Wide * cell / 2f) + lunge),
+            MathF.Round(at.Y + (SelfHigh * pixel) - (SelfSprite.High * cell) + bob));
+
+        return (from, cell);
+    }
+
     private void DrawSelf(ImDrawListPtr draw, Vector2 at, float pixel, SelfPose pose, bool raining, float alpha)
     {
         var time = ImGui.GetTime();
@@ -419,7 +445,8 @@ public sealed partial class MapSidebarWindow
         };
 
         var working = pose.Work != SelfWork.None;
-        var struck = working && pose.Work != SelfWork.Fish && SelfStruck(into);
+        var struck = working && pose.Work != SelfWork.Fish && SelfStruck(into) && doing != SelfDoing.Cheer && !selfDead
+            && pose.Work != SelfWork.Cards;
         var joyful = doing is SelfDoing.Wave or SelfDoing.Cheer;
         var figure = new SelfSprite.Figure
         {
@@ -440,22 +467,15 @@ public sealed partial class MapSidebarWindow
             Step = pose.Walking && !pose.Flying ? ((int)(into * 8) % 4) switch { 0 => 1, 2 => 2, _ => 0 } : 0,
             Armed = selfArmed || working || doing == SelfDoing.Swing,
             Raining = raining,
+            Cast = pose.Work == SelfWork.Fish,
             NoHat = selfNoHat,
             Sleeping = doing is SelfDoing.Nap or SelfDoing.Sleep && into % 1.4 > 0.4 ? into % 1.4 > 0.9 ? 2 : 1 : 0,
         };
 
-        // Whole screen pixels to a cell, so it stays crisp; feet on the same ground at any size.
-        var cell = Math.Max(1f, MathF.Round(pixel * 0.68f));
-        // A slow one-cell bob, or a jump.
-        var bob = pose.Walking && !pose.Flying ? (int)(into * 8) % 2 == 1 ? -cell : 0f
-            : pose.Flying || selfSitting || doing is SelfDoing.Sit or SelfDoing.Sleep || time % 1.6 < 0.8 ? 0f : cell;
-        var jump = pose.Flying ? 0f : SelfJump(time);
-        if (jump > 0f)
-            bob = -MathF.Round(jump * pixel);
-        // A blow is a lunge the way it faces.
-        var lunge = struck || (doing == SelfDoing.Swing && into % 0.8 >= 0.4) ? (pose.Left ? -2f : 2f) * cell : 0f;
-        var from = new Vector2(MathF.Round(at.X + (SelfWide * pixel / 2f) - (SelfSprite.Wide * cell / 2f) + lunge),
-            MathF.Round(at.Y + (SelfHigh * pixel) - (SelfSprite.High * cell) + bob));
+        var (from, cell) = SelfOrigin(at, pixel, pose);
+        // Where the rod ends, for the line: the cell furthest up and toward the water, rain's umbrella aside.
+        if (pose.Work == SelfWork.Fish)
+            selfRodTip = SelfSprite.Render(figure with { Raining = false, Sleeping = 0 }, colours).Keys.MinBy(c => c.X + c.Y);
 
         var tipped = SelfTipped(time);
         if (tipped > 0f)
@@ -495,7 +515,7 @@ public sealed partial class MapSidebarWindow
             DrawPetMove();
         else
             DrawMoveButtons("me");
-        ImGui.Separator();
+        Looks.Section("Where it is", "the card, the screen or the map", "box", true);
         var home = !config.CardMeFree ? 0 : config.CardMeOnMap ? 2 : 1;
         ImGui.SetNextItemWidth(bar);
         if (Chevrons.Combo("Where##self", ref home, "On the card\0Anywhere on screen\0Locked to the map\0"))
@@ -547,6 +567,9 @@ public sealed partial class MapSidebarWindow
             }
         }
 
+        Looks.End();
+
+        Looks.Section("How it looks", "your pixel self's size and clothes", "dot");
         ImGui.SetNextItemWidth(bar);
         var layer = config.CardMeBehind ? 1 : 0;
         if (Chevrons.Combo("Layer##self", ref layer, "In front of the writing\0Behind the writing\0"))
@@ -574,5 +597,6 @@ public sealed partial class MapSidebarWindow
             config.CardMeZoom = Math.Clamp(size, 1f, 8f);
         if (done)
             saveConfig();
+        Looks.End();
     }
 }

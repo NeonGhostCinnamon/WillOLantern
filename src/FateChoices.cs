@@ -71,7 +71,10 @@ public sealed partial class MapSidebarWindow
         ImGui.SetNextItemWidth(ImGui.GetContentRegionAvail().X);
         if (!Chevrons.BeginCombo("##fatechoices", config.SkipFateNames.Count == 0 ? $"Doing: {FateKindSummary().ToLowerInvariant()}"
                 : $"Doing: all but {config.SkipFateNames.Count}"))
+        {
+            Tip("Which kinds of FATE to do, and any to leave out.");
             return;
+        }
 
         DrawFateKindBoxes();
 

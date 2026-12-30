@@ -8,6 +8,11 @@ public static class SettingsTips
 {
     private static readonly Dictionary<string, string> Tips = new()
     {
+        ["Also list NPCs found only in map files"] = "Adds people like chocobo keepers and delivery moogles that the game's quest data leaves out.",
+        ["Group what you haven't unlocked"] = "FATEs, card players and shops you can't use yet go under Not unlocked, with what unlocks them.",
+        ["Group NPCs who take you places"] = "Chocobo keepers, ferry hands and the like get a Travel row of their own under NPCs.",
+        ["Wait while you move or use something"] = "Lantern's farming, gathering, fishing and travel step aside while you move or press a hotbar button, then carry on.",
+        ["Carry on after you stop for"] = "How long you have to be still before Lantern takes over again.",
         ["NPCs"] = "People, vendors and card players in this zone.",
         ["Monsters"] = "The monsters found in this zone.",
         ["Hunt Marks"] = "The B, A and S rank marks of this zone.",
@@ -112,7 +117,8 @@ public static class SettingsTips
             tip = "Off skips this kind of FATE when chaining.";
         }
 
-        ImGui.BeginTooltip();
+        if (!Hint.Begin($"setting:{key}", $"Setting: {key}"))
+            return;
         ImGui.PushTextWrapPos(ImGui.GetFontSize() * 20f);
         ImGui.TextUnformatted(tip);
         ImGui.PopTextWrapPos();

@@ -28,7 +28,7 @@ internal static partial class Theme
         }
 
         if (ImGui.IsItemHovered())
-            ImGui.SetTooltip("Clear");
+            Hint.Text("Clear");
         if (pressed)
             text = string.Empty;
         return pressed;

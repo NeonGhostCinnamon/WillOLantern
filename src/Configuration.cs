@@ -22,6 +22,10 @@ public sealed class PanelTextStyle
     public System.Numerics.Vector4? Edge { get; set; }
     public float EdgeWidth { get; set; }
 
+    public int Font { get; set; }
+    public float? Weight { get; set; }
+    public bool Off { get; set; }
+
     /// <summary>Border forced on or off for this text; null follows the panel's.</summary>
     public bool? EdgeOn { get; set; }
 }
@@ -81,6 +85,20 @@ public enum MapCorner
     UpperRight,
     LowerRight,
     LowerLeft,
+}
+
+/// <summary>The settings on the Appearance page that an item had nowhere else to keep.</summary>
+public sealed class ItemLook
+{
+    public bool Off { get; set; }
+    public int Size { get; set; } = 100;
+    public System.Numerics.Vector4? Colour { get; set; }
+    public System.Numerics.Vector4? Stroke { get; set; }
+    public float? StrokeWidth { get; set; }
+    public int Font { get; set; }
+    public float? Weight { get; set; }
+    public float? Rounding { get; set; }
+    public float? Thickness { get; set; }
 }
 
 /// <summary>The line around a mark's dot and name.</summary>
@@ -176,6 +194,25 @@ public sealed class Configuration : IPluginConfiguration
 
     /// <summary>Lists with nothing in them keep their row.</summary>
     public bool ShowEmptyLists { get; set; }
+    /// <summary>NPCs who aren't there stay listed.</summary>
+    public bool ShowFinishedNpcs { get; set; }
+    /// <summary>Lists people the zone's map files place but the game's quest sheet leaves out.</summary>
+    public bool ListUnlistedNpcs { get; set; } = true;
+    /// <summary>FATEs, card players and shops you haven't unlocked go in a "Not unlocked" group.</summary>
+    public bool GroupLocked { get; set; } = true;
+    /// <summary>NPCs who take you somewhere go in a "Travel" group.</summary>
+    public bool GroupTravel { get; set; } = true;
+    /// <summary>Lantern's runs wait while you move or use something yourself.</summary>
+    public bool YieldToPlayer { get; set; } = true;
+    public int YieldSeconds { get; set; } = 3;
+    /// <summary>Tooltips turned off with a right-click: which one, and what it said.</summary>
+    public Dictionary<string, string> HiddenTips { get; set; } = new();
+    /// <summary>Spots the game had someone loaded but not there, with your quest state at the time.</summary>
+    public Dictionary<string, string> AbsentUpClose { get; set; } = new();
+    /// <summary>NPC spots where you've seen someone standing.</summary>
+    public HashSet<string> SeenNpcs { get; set; } = new();
+    /// <summary>Where each named NPC was last seen, by zone and name.</summary>
+    public Dictionary<string, float[]> NpcSightings { get; set; } = new();
 
     /// <summary>Players farther than this many yalms aren't listed; 0 lists everyone around you.</summary>
     public int PlayerRadius { get; set; }
@@ -247,6 +284,12 @@ public sealed class Configuration : IPluginConfiguration
 
     public bool UseMount { get; set; } = true;
 
+    /// <summary>Walk with MappingTheRealm while vnavmesh is loaded too.</summary>
+    public bool WalkWithRealm { get; set; }
+
+    /// <summary>The map picked under Treasure maps in the Toolbox.</summary>
+    public uint TreasureMap { get; set; }
+
     /// <summary>Trips longer than this many yalms are ridden; shorter ones are walked.</summary>
     public int MountDistance { get; set; } = 25;
 
@@ -280,7 +323,7 @@ public sealed class Configuration : IPluginConfiguration
     /// <summary>Chat line and pop-up, and a sound, when an A rank hunt mark is near.</summary>
     public bool HuntAlertText { get; set; }
 
-    public bool HuntAlertSound { get; set; } = true;
+    public bool HuntAlertSound { get; set; }
 
     /// <summary>The same for S ranks. Not set yet, they follow what was chosen for both before.</summary>
     public bool? HuntSText { get; set; }
@@ -309,6 +352,9 @@ public sealed class Configuration : IPluginConfiguration
 
     /// <summary>The panel on the map also shows the farm goal and session.</summary>
     public bool StatusExpanded { get; set; }
+
+    /// <summary>The job window is folded down to the job, its bar, pause and stop.</summary>
+    public bool PanelSmall { get; set; }
     /// <summary>What the Lantern window lists when nothing is running.</summary>
     public bool PanelShowTimers { get; set; } = true;
     public bool PanelShowBills { get; set; } = true;
@@ -485,10 +531,12 @@ public sealed class Configuration : IPluginConfiguration
     public int ChaseDistance { get; set; } = 60;
 
     /// <summary>The longest Farm looks around an empty camp, in seconds; 0 moves straight on.</summary>
-    public int LookSeconds { get; set; } = 5;
+    public int LookSeconds { get; set; } = 2;
+    /// <summary>The old 5 s default has been brought down to the new one.</summary>
+    public bool LookShortened { get; set; }
 
     /// <summary>How long a killed monster's spot stays off the map.</summary>
-    public int RespawnSeconds { get; set; } = 90;
+    public int RespawnSeconds { get; set; } = 120;
 
     /// <summary>Go on to the nearest other FATE when one ends.</summary>
     /// <summary>FATE kinds (by map icon) and names that chaining leaves alone.</summary>
@@ -502,7 +550,36 @@ public sealed class Configuration : IPluginConfiguration
     public int StopAfterMinutes { get; set; }
     public int StopAtGems { get; set; }
     public bool TellSound { get; set; }
-    public bool RunSound { get; set; } = true;
+    public bool RunSound { get; set; }
+
+    /// <summary>A chime with your alarms; they always say so in chat.</summary>
+    public bool AlarmSound { get; set; }
+
+    /// <summary>Set once the sounds that used to start on have been switched off.</summary>
+    public bool SoundsQuieted { get; set; }
+
+    /// <summary>Which of the pixel self's scenes play.</summary>
+    public bool PixelFights { get; set; } = true;
+    public bool PixelFate { get; set; } = true;
+    public bool PixelCards { get; set; } = true;
+    public bool PixelGathering { get; set; } = true;
+    public bool PixelCrafting { get; set; } = true;
+    public bool PixelLevelUp { get; set; } = true;
+    public bool PixelBags { get; set; } = true;
+    public bool PixelParcel { get; set; } = true;
+
+    public bool BoxOpenLists { get; set; } = true;
+    public bool RowIcons { get; set; }
+
+    /// <summary>Icons you chose for the lists, by list; the usual one where there is none.</summary>
+    public Dictionary<string, string> SectionIcons { get; set; } = new();
+    public Dictionary<string, ItemLook> ItemLooks { get; set; } = new();
+
+    /// <summary>An item's extra settings, to read; nothing is stored until it is changed.</summary>
+    public ItemLook Look(string id) => ItemLooks.GetValueOrDefault(id) ?? new ItemLook();
+    public bool MapShards { get; set; } = true;
+    public bool KeepTodaysBills { get; set; } = true;
+    public bool PickUpHandoff { get; set; } = true;
     public string DiscordWebhook { get; set; } = string.Empty;
     public List<RunRecord> RunHistory { get; set; } = new();
     public int GearStopPercent { get; set; }
@@ -562,7 +639,30 @@ public sealed class Configuration : IPluginConfiguration
     // The Toolbox starts closed.
     public bool ToolboxOpen { get; set; }
     public bool FlashToolbox { get; set; } = true;
+    /// <summary>Timers that are nearly due get the warning picked for them.</summary>
+    public bool FlashTimers { get; set; } = true;
     public bool FlashFashion { get; set; } = true;
+
+    /// <summary>The count and flash on Treasure maps while one can be gathered.</summary>
+    public bool FlashTreasure { get; set; } = true;
+
+    /// <summary>The count flashes on Custom deliveries while some are left.</summary>
+    public bool FlashDeliveries { get; set; } = true;
+
+    /// <summary>Leave out Toolbox rows with nothing left to do until there is again.</summary>
+    public bool HideFinishedTools { get; set; }
+
+    /// <summary>The job another plugin has from Lantern, so a reload can pick it up again, and which run of the game it was.</summary>
+    public string HandedPlugin { get; set; } = string.Empty;
+    public string HandedStop { get; set; } = string.Empty;
+    public string HandedJob { get; set; } = string.Empty;
+    public long HandedGame { get; set; }
+
+    /// <summary>The list and the Lantern window are moved anywhere rather than standing by the map.</summary>
+    public bool FreeFromMap { get; set; }
+
+    /// <summary>Both stay up with the map closed.</summary>
+    public bool KeepWithoutMap { get; set; }
     public bool FlashUpdate { get; set; } = true;
 
     // The week's Fashion Report.
@@ -581,6 +681,17 @@ public sealed class Configuration : IPluginConfiguration
 
     /// <summary>Countdowns for dead monsters: map rings, and the times in the list and map panel.</summary>
     public bool ShowRespawnRing { get; set; } = true;
+
+    /// <summary>How the respawn ring looks: size and text as percentages, no colour meaning the monster's own.</summary>
+    public bool RingShow { get; set; } = true;
+    public int RingSize { get; set; } = 100;
+    public int RingThickness { get; set; } = 2;
+    public Vector4? RingColor { get; set; }
+    public bool RingCountdown { get; set; } = true;
+    public int RingText { get; set; } = 100;
+    public int RingTextBorder { get; set; } = 2;
+    public Vector4? RingTextColor { get; set; }
+    public Vector4? RingTextBorderColor { get; set; }
 
     /// <summary>Give each ticked entry its own colour, by the order it was ticked.</summary>
     public bool ColorByOrder { get; set; } = true;
@@ -683,10 +794,26 @@ public sealed class TimerOption
     public int Before { get; set; }
     public bool Screen { get; set; } = true;
     public bool Chat { get; set; } = true;
-    public bool Sound { get; set; } = true;
+    public bool Sound { get; set; }
     public bool InPanel { get; set; }
     public bool OnRow { get; set; } = true;
     public bool OnCard { get; set; }
+    /// <summary>Minutes left at which the card starts its warning; 0 is off.</summary>
+    public int WarnAt { get; set; }
+    /// <summary>The background animation; -1 is none.</summary>
+    public int WarnLook { get; set; } = 1;
+    public bool WarnRow { get; set; } = true;
+    /// <summary>How fast the warning moves, as a percentage.</summary>
+    public int WarnSpeed { get; set; } = 100;
+    /// <summary>The warning's colour; none means the theme's pink.</summary>
+    public System.Numerics.Vector4? WarnColour { get; set; }
+    /// <summary>What the words do; 0 is nothing.</summary>
+    public int WarnText { get; set; }
+    /// <summary>The words' own colour and speed; until set they follow the background's.</summary>
+    public System.Numerics.Vector4? WarnTextColour { get; set; }
+    public int? WarnTextSpeed { get; set; }
+    /// <summary>The words and the background share one colour and speed.</summary>
+    public bool WarnLink { get; set; }
 }
 
 public sealed class Alarm

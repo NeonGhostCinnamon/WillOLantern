@@ -73,7 +73,9 @@ public sealed partial class Gather
         if (!config.GatherSkills || lucked)
             return false;
 
-        var wanted = targets.FirstOrDefault(t => !Done(t) && NodeContents.IsHidden(data, t.Item)).Item;
+        // Treasure maps are shown by the same skill as hidden items, as GatherBuddy Reborn has it.
+        var wanted = targets.FirstOrDefault(t => !Done(t)
+            && (NodeContents.IsHidden(data, t.Item) || TreasureMaps.All.Any(m => m.Map == t.Item))).Item;
         if (wanted == 0 || Enumerable.Range(0, 8).Any(i => Value(addon, 6 + (i * 11)) % 1000000 == wanted) || !NodeHolds(wanted))
             return false;
 

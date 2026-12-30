@@ -176,6 +176,7 @@ public sealed partial class MapSidebarWindow
         MuteRows(person, mine);
 
         usual?.Dispose();
+        Hint.MenuRow();
         ImGui.EndPopup();
     }
 
@@ -269,7 +270,7 @@ public sealed partial class MapSidebarWindow
             if (ImGui.IsItemHovered())
             {
                 overlay.Highlight = at;
-                ImGui.SetTooltip("Right-click for options");
+                Hint.Text("Right-click for options");
             }
 
             PersonMenu(live, mine);

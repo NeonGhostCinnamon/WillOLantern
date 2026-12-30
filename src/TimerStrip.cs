@@ -19,6 +19,7 @@ public sealed partial class MapSidebarWindow
     // What the ticked timers come to, after the time filter and in the order asked. Clocks have no time left.
     // Which timer each row of the last list is, and the one right-clicked.
     private readonly List<string> stripKeys = new();
+    private readonly List<TimeSpan?> stripLeft = new();
     private string stripPicked = string.Empty;
 
     private List<(string Name, string Value)> StripRows()
@@ -61,6 +62,8 @@ public sealed partial class MapSidebarWindow
         var shown = kept.ToList();
         stripKeys.Clear();
         stripKeys.AddRange(shown.Select(r => r.Key));
+        stripLeft.Clear();
+        stripLeft.AddRange(shown.Select(r => r.Left));
         return shown.Select(r => (r.Name, r.Value)).ToList();
     }
 
@@ -75,16 +78,53 @@ public sealed partial class MapSidebarWindow
             ImGui.Spacing();
         }
 
-        switch (TabRow("strip", "Appearance", "Show", "Which"))
+        // A row with a time to run down leads with its warning; the clocks have none.
+        var picked = stripKeys.IndexOf(stripPicked);
+        var timed = stripPicked.Length > 0 && picked >= 0 && stripLeft[picked] != null;
+        var tab = timed ? TabRow("stripwarn", "Warning", "Appearance", "Show", "Which") - 1 : TabRow("strip", "Appearance", "Show", "Which");
+        switch (tab)
         {
+            case -1:
+                DrawWarnChoices(stripPicked);
+                if (!stripPicked.StartsWith("row:", StringComparison.Ordinal))
+                    DrawReminderBox(stripPicked);
+
+                break;
             case 0:
+                StripPreview();
                 StripLook();
                 break;
             case 1:
+                Looks.Section("Where timers show", "the row of countdowns", "box", true);
                 StripShowing();
+                Looks.End();
                 break;
             default:
+                Looks.Section("Which timers", "the ones in that row", "1:27");
                 StripWhich();
+                Looks.End();
+                break;
+        }
+
+        if (!MenuFoot("Puts this tab back as it started"))
+            return;
+
+        switch (tab)
+        {
+            case -1:
+                UsualTimer(stripPicked, 0);
+                UsualTimer(stripPicked, 1);
+                break;
+            case 0:
+                config.ItemLooks.Remove("sky.strip");
+                Usual(n => n is nameof(Configuration.StripNameColour) or nameof(Configuration.StripValueColour) or nameof(Configuration.StripBack)
+                    or nameof(Configuration.StripSize) or nameof(Configuration.StripWeather));
+                break;
+            case 1:
+                Usual(n => n is nameof(Configuration.StripPlace) or nameof(Configuration.StripWithin) or nameof(Configuration.StripSoonestFirst));
+                break;
+            default:
+                Usual(n => n == nameof(Configuration.CardTimers));
                 break;
         }
     }
@@ -106,6 +146,10 @@ public sealed partial class MapSidebarWindow
 
         Choose("Where##strip", new[] { "Under the card", "Above the card", "In the Lantern window", "Nowhere" },
             Math.Clamp(config.StripPlace, 0, 3), v => config.StripPlace = v);
+        // Nowhere: there is nothing to choose for.
+        if (config.StripPlace == StripNowhere)
+            return;
+
         Choose("Show##strip", StripWithinChoices.Select(WithinName).ToArray(),
             Math.Max(Array.IndexOf(StripWithinChoices, config.StripWithin), 0), v => config.StripWithin = StripWithinChoices[v]);
         Choose("Order##strip", new[] { "As listed", "Soonest first" }, config.StripSoonestFirst ? 1 : 0,
@@ -119,13 +163,19 @@ public sealed partial class MapSidebarWindow
         void Colour(string label, Vector4? chosen, Vector4 usual, Action<Vector4> set)
         {
             var colour = chosen ?? usual;
-            if (!ImGui.ColorEdit4(label, ref colour, ImGuiColorEditFlags.NoInputs))
+            if (!Looks.Colour(label, ref colour, ImGuiColorEditFlags.NoInputs))
                 return;
 
             set(colour);
             saveConfig();
         }
 
+        if (config.StripPlace == StripNowhere && !config.StripPinned)
+            return;
+
+        var onCard = config.StripPlace != StripInLantern;
+        Looks.Next = new() { Size = config.StripSize, Colour = config.StripNameColour ?? config.CardDayText, Font = config.Look("sky.strip").Font };
+        Looks.Section("Timers under the card", "the row of countdowns", "1:27");
         var size = config.StripSize;
         if (Sliders.Int("Size %##strip", ref size, 60, 180, "%d", width + ImGui.GetFrameHeight(), out var sized, 100))
             config.StripSize = size;
@@ -133,14 +183,16 @@ public sealed partial class MapSidebarWindow
             saveConfig();
         Colour("Names##strip", config.StripNameColour, new Vector4(0.82f, 0.79f, 0.96f, 1f), v => config.StripNameColour = v);
         Colour("Times##strip", config.StripValueColour, new Vector4(0.95f, 0.93f, 1f, 1f), v => config.StripValueColour = v);
-        Colour("Background##strip", config.StripBack, CardNightColour, v => config.StripBack = v);
+        if (onCard)
+            Colour("Background##strip", config.StripBack, CardNightColour, v => config.StripBack = v);
         var weather = config.StripWeather;
-        if (ImGui.Checkbox("Show the weather##strip", ref weather))
+        if (onCard && ImGui.Checkbox("Show the weather##strip", ref weather))
         {
             config.StripWeather = weather;
             saveConfig();
         }
 
+        Looks.End();
         if (Theme.SmallButton("Usual appearance##strip"))
         {
             (config.StripSize, config.StripNameColour, config.StripValueColour, config.StripBack) = (100, null, null, null);
@@ -183,7 +235,11 @@ public sealed partial class MapSidebarWindow
     {
         ImGui.SameLine(ImGui.GetFontSize() * 14f);
         var text = config.TimerLabels.GetValueOrDefault(key) ?? string.Empty;
-        ImGui.SetNextItemWidth(ImGui.GetFontSize() * 9f);
+        // Stops short of the box it sits in, however long the name beside it.
+        var room = Looks.Right is { } right
+            ? right - ImGui.GetCursorScreenPos().X - (8f * Dalamud.Interface.Utility.ImGuiHelpers.GlobalScale)
+            : ImGui.GetFontSize() * 9f;
+        ImGui.SetNextItemWidth(Math.Max(room, ImGui.GetFontSize() * 4f));
         if (ImGui.InputTextWithHint($"##words{key}", "Shown as...", ref text, 40))
         {
             if (text.Length == 0)

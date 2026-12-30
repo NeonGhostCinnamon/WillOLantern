@@ -18,6 +18,68 @@ public static class NpcRoles
 
     private static readonly Dictionary<uint, NpcRole> cache = new();
 
+    private static readonly Dictionary<uint, List<uint>> locks = new();
+
+    /// <summary>The quest each of an NPC's shops waits for, 0 for one that is open to anyone.</summary>
+    public static List<uint> ShopQuests(uint id, IDataManager data)
+    {
+        if (locks.TryGetValue(id, out var known))
+            return known;
+
+        var found = new List<uint>();
+        void Visit(RowRef entry, int depth, uint gate)
+        {
+            if (entry.RowId == 0 || depth > 3)
+                return;
+
+            if (entry.Is<GilShop>())
+                found.Add(data.GetExcelSheet<GilShop>().GetRowOrDefault(entry.RowId)?.Quest.RowId is { } q and not 0 ? q : gate);
+            else if (entry.Is<SpecialShop>())
+                found.Add(data.GetExcelSheet<SpecialShop>().GetRowOrDefault(entry.RowId)?.Quest.RowId is { } q and not 0 ? q : gate);
+            else if (entry.Is<FccShop>() || entry.Is<InclusionShop>())
+                found.Add(gate);
+            else if (entry.Is<TopicSelect>())
+            {
+                if (data.GetExcelSheet<TopicSelect>().GetRowOrDefault(entry.RowId) is { } menu)
+                    foreach (var shop in menu.Shop)
+                        Visit(shop, depth + 1, gate);
+            }
+            else if (entry.Is<PreHandler>())
+            {
+                if (data.GetExcelSheet<PreHandler>().GetRowOrDefault(entry.RowId) is { } held)
+                    Visit(held.Target, depth + 1, held.UnlockQuest.RowId != 0 ? held.UnlockQuest.RowId : gate);
+            }
+        }
+
+        if (data.GetExcelSheet<ENpcBase>().GetRowOrDefault(id) is { } npc)
+            foreach (var entry in npc.ENpcData)
+                Visit(entry, 0, 0);
+        return locks[id] = found;
+    }
+
+    private static readonly Dictionary<uint, bool> travels = new();
+
+    /// <summary>Whether they take you somewhere else: a warp or a chocobo porter, possibly behind a menu.</summary>
+    public static bool Travels(uint id, IDataManager data)
+    {
+        if (travels.TryGetValue(id, out var known))
+            return known;
+
+        bool Visit(RowRef entry, int depth)
+        {
+            if (entry.RowId == 0 || depth > 3)
+                return false;
+            if (entry.Is<Warp>() || entry.Is<ChocoboTaxiStand>())
+                return true;
+            if (entry.Is<TopicSelect>())
+                return data.GetExcelSheet<TopicSelect>().GetRowOrDefault(entry.RowId) is { } menu && menu.Shop.Any(s => Visit(s, depth + 1));
+            return entry.Is<PreHandler>() && data.GetExcelSheet<PreHandler>().GetRowOrDefault(entry.RowId) is { } gate
+                && Visit(gate.Target, depth + 1);
+        }
+
+        return travels[id] = data.GetExcelSheet<ENpcBase>().GetRowOrDefault(id) is { } npc && npc.ENpcData.Any(e => Visit(e, 0));
+    }
+
     public static NpcRole Of(uint id, IDataManager data)
     {
         if (cache.TryGetValue(id, out var role))

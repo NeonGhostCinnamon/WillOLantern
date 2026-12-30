@@ -49,7 +49,7 @@ internal static partial class Theme
     private static Vector4 D(ImGuiCol col) => (int)col < dalamudColors.Length ? dalamudColors[(int)col] : new Vector4(1f, 1f, 1f, 1f);
 
     // Light: the site's default grey-violet. Dark: the site's body.dark colours.
-    public static Vector4 Background => UseDalamud ? D(ImGuiCol.WindowBg) : Custom != null ? Custom.Background : Dark ? Rgb(43, 43, 52) : Rgb(107, 107, 121);
+    public static Vector4 Background => UseDalamud ? D(ImGuiCol.WindowBg) : Custom != null ? Custom.Background : Dark ? Rgb(34, 34, 42) : Rgb(107, 107, 121);
     public static Vector4 TitleBg    => Custom != null ? Custom.Sidebar : Dark ? Rgb(34, 34, 42) : Rgb(88, 88, 102);
     /// <summary>The navigation rail: a shade darker than the window, like WahTools' sidebar.</summary>
     public static Vector4 SidebarBg => UseDalamud ? D(ImGuiCol.TitleBg) : TitleBg;
@@ -59,7 +59,8 @@ internal static partial class Theme
     // Secondary text: lighter than before (was 0.55 / 0.60) so it's easier to read.
     public static Vector4 Muted      => Text with { W = Dark ? 0.72f : 0.76f };
     // Boxes are mixed into the background and drawn solid, so the seasonal items stay behind them.
-    public static Vector4 Glass        => Solid(UseDalamud ? D(ImGuiCol.FrameBg) with { W = D(ImGuiCol.FrameBg).W * 0.6f } : Wash(Dark ? 0.03f : 0.06f));
+    public static Vector4 Glass        => !UseDalamud && Custom == null && Dark ? Rgb(42, 43, 51)
+        : Solid(UseDalamud ? D(ImGuiCol.FrameBg) with { W = D(ImGuiCol.FrameBg).W * 0.6f } : Wash(Dark ? 0.03f : 0.06f));
     public static Vector4 GlassHover   => Solid(UseDalamud ? D(ImGuiCol.FrameBgHovered) : Wash(Dark ? 0.06f : 0.10f));
     public static Vector4 GlassPressed => Solid(UseDalamud ? D(ImGuiCol.FrameBgActive) : Wash(Dark ? 0.12f : 0.16f));
 
@@ -294,10 +295,11 @@ internal static partial class Theme
     /// Glass button with an icon and a label (used for Ko-fi / GitHub). The border turns pink on hover;
     /// <paramref name="rainbow"/> makes the label's letters cycle through soft rainbow colours.
     /// </summary>
-    public static bool LinkButton(string id, FontAwesomeIcon icon, string label, bool rainbow = false, float width = 0)
+    public static bool LinkButton(string id, FontAwesomeIcon icon, string label, bool rainbow = false, float width = 0, float height = 0)
     {
-        var h = ImGui.GetFrameHeight() + S(4);
-        var gap = S(7);
+        var h = height > 0 ? height : ImGui.GetFrameHeight() + S(4);
+        // An icon on its own sits in the middle.
+        var gap = label.Length > 0 ? S(7) : 0f;
         rainbow &= !UseDalamud;
         string iconStr = icon.ToIconString();
         Vector4 iconInk;
@@ -645,7 +647,7 @@ internal static partial class Theme
         if (IconCircle(id, icon, color, diameter))
             ImGui.OpenPopup(id + "pop");
         if (ImGui.IsItemHovered())
-            ImGui.SetTooltip("Theme");
+            Hint.Text("Theme");
 
         using var popup = ImRaii.Popup(id + "pop");
         if (!popup.Success)
@@ -954,7 +956,7 @@ internal static partial class Theme
             if (ImGui.IsItemHovered())
             {
                 ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
-                ImGui.SetTooltip(collapsed ? "Show" : "Hide");
+                Hint.Text(collapsed ? "Show" : "Hide");
             }
             ImGui.SetCursorScreenPos(after);
 
@@ -1035,8 +1037,8 @@ internal static partial class Theme
         else
             dl.ChannelsSetCurrent(2);
 
-        if (!outer)
-            (CardInnerLeft, CardInnerRight) = (prevLeft, prevRight);
+        // Back to none after the outermost too, or menus drawn later take this card's width for theirs.
+        (CardInnerLeft, CardInnerRight) = (prevLeft, prevRight);
 
         ImGui.SetCursorScreenPos(new Vector2(start.X, end.Y));
         ImGui.Dummy(new Vector2(width, S(8)));

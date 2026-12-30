@@ -13,18 +13,36 @@ namespace MapSidebar;
 // Which hunt bills Henchman runs: its own ticks, shown and changed from here.
 public sealed partial class MapSidebarWindow
 {
+    // The library that came with the Henchman that is running now. After Henchman updates or is switched off and on,
+    // the earlier copy stays in memory, and ticks or step lists read from that one are never seen by the live one.
+    private static IEnumerable<System.Reflection.Assembly> HenchmanLibraries()
+    {
+        var loaded = AppDomain.CurrentDomain.GetAssemblies();
+        foreach (var henchman in loaded.Where(a => a.GetName().Name == "Henchman").Reverse())
+        {
+            var context = System.Runtime.Loader.AssemblyLoadContext.GetLoadContext(henchman);
+            if (context == null || Unloading(context))
+                continue;
+
+            var library = loaded.FirstOrDefault(a => a.GetName().Name == "Underlings"
+                && System.Runtime.Loader.AssemblyLoadContext.GetLoadContext(a) == context);
+            if (library != null)
+                yield return library;
+        }
+    }
+
+    private static bool Unloading(System.Runtime.Loader.AssemblyLoadContext context) =>
+        typeof(System.Runtime.Loader.AssemblyLoadContext).GetField("_state", BindingFlags.Instance | BindingFlags.NonPublic)
+            ?.GetValue(context) is { } state && Convert.ToInt32(state) != 0;
+
     // Henchman's window and settings for bills, found inside its own copy of its library.
     private static (object Window, object Settings, IDictionary Ticks)? HenchmanBills()
     {
         try
         {
-            var loaded = AppDomain.CurrentDomain.GetAssemblies();
-            foreach (var henchman in loaded.Where(a => a.GetName().Name == "Henchman"))
+            foreach (var library in HenchmanLibraries())
             {
-                var context = System.Runtime.Loader.AssemblyLoadContext.GetLoadContext(henchman);
-                var registry = loaded.FirstOrDefault(a => a.GetName().Name == "Underlings"
-                        && System.Runtime.Loader.AssemblyLoadContext.GetLoadContext(a) == context)
-                    ?.GetType("Underlings.Modules.ModuleRegistry");
+                var registry = library.GetType("Underlings.Modules.ModuleRegistry");
                 if (registry?.GetField("Instances")?.GetValue(null) is not IEnumerable modules)
                     continue;
 
@@ -157,19 +175,34 @@ public sealed partial class MapSidebarWindow
     {
         PanelLine("Hunt bills ticked", PanelAccent, "status", "Status line");
         var size = ImGui.GetFrameHeight() * 0.8f;
+        ImGui.SameLine();
+        ImGui.SetCursorPosX(ImGui.GetWindowContentRegionMax().X - size);
+        if (Theme.AccentIcon("##billsoff", FontAwesomeIcon.Times, PanelText, PanelAccent, size))
+            UntickAllBills();
+        if (ImGui.IsItemHovered())
+            Hint.Text("Untick all hunt bills");
         foreach (var (line, expansion, keys) in lines)
         {
             if (Theme.AccentIcon($"##billoff{expansion}", FontAwesomeIcon.Times, PanelText, PanelAccent, size)
                 && HenchmanBills() is { } henchman)
                 TickBills(henchman, keys, false);
             if (ImGui.IsItemHovered())
-                ImGui.SetTooltip($"Untick {expansion}");
+                Hint.Text($"Untick {expansion}");
             ImGui.SameLine();
             PanelLine(line, PanelText, "status", "Status line");
         }
 
-        if (Theme.LinkButton("##panelbills", FontAwesomeIcon.Scroll, "Do ticked bills", width: ImGui.GetContentRegionAvail().X))
+        var bills = Theme.LinkButton("##panelbills", FontAwesomeIcon.Scroll, "Do ticked bills", width: BesideCog("Henchman"));
+        Tip("Have Henchman hunt the ticked bills.");
+        HandoffCog("panelbills", "Henchman");
+        if (bills)
             DoBillsWithHenchman();
+    }
+
+    private void UntickAllBills()
+    {
+        if (HenchmanBills() is { } all)
+            TickBills(all, all.Ticks.Keys.Cast<string>().ToList(), false);
     }
 
     private static string ShortExpansion(string name) => name switch
@@ -217,7 +250,7 @@ public sealed partial class MapSidebarWindow
             if (BillCard($"##billcard{expansion.Key}", ShortExpansion(expansion.Key), said, share, said == "done", skipped))
                 TickBills(henchman, open.Select(k => k.Key), ticked.Count == 0);
             if (ImGui.IsItemHovered())
-                ImGui.SetTooltip($"{expansion.Key}\nClick to {(ticked.Count == 0 ? "do" : "skip")} its bills\nRight-click to pick single bills");
+                Hint.Text($"{expansion.Key}\nClick to {(ticked.Count == 0 ? "do" : "skip")} its bills\nRight-click to pick single bills");
 
             MenuDock.Next();
             if (ImGui.BeginPopupContextItem($"##billpick{expansion.Key}"))
@@ -235,6 +268,7 @@ public sealed partial class MapSidebarWindow
                         TickBills(henchman, new[] { key }, on);
                 }
 
+                Hint.MenuRow();
                 ImGui.EndPopup();
             }
         }

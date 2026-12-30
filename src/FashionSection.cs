@@ -155,7 +155,7 @@ public sealed partial class MapSidebarWindow
         headerMenu = null;
         flashCount = false;
         if (!waiting && ImGui.IsItemHovered() && !ImGui.IsMouseDown(ImGuiMouseButton.Left))
-            ImGui.SetTooltip("Left click opens Fashion Report window\nRight click for information");
+            Hint.Text("Left click opens Fashion Report window\nRight click for information");
 
         // Let go on the row without having dragged it to another place.
         if (ImGui.IsItemDeactivated() && ImGui.IsItemHovered() && ImGui.GetMouseDragDelta(ImGuiMouseButton.Left).Length() < 6f)
@@ -189,7 +189,7 @@ public sealed partial class MapSidebarWindow
         var span = left.Days > 0 ? $"{left.Days}d {left.Hours}h" : left.Hours > 0 ? $"{left.Hours}h {left.Minutes}m" : $"{Math.Max(0, left.Minutes)}m";
         ImGui.TextColored(color, $"{what} in {span}");
         if (ImGui.IsItemHovered())
-            ImGui.SetTooltip($"{at.ToLocalTime():dddd HH:mm} your time.");
+            Hint.Text($"{at.ToLocalTime():dddd HH:mm} your time.");
     }
 
     // In the row's right-click menu.
@@ -425,7 +425,7 @@ public sealed partial class MapSidebarWindow
             BuyFashion(missing);
         ImGui.EndDisabled();
         if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
-            ImGui.SetTooltip(Manual ? "Turn on automation in Settings to use this."
+            Hint.Text(Manual ? "Turn on automation in Settings to use this."
                 : missing.Count == 0 ? "Nothing to buy: you have them, or no vendor sells them for gil."
                 : "For gil, from vendors:\n" + string.Join("\n", missing.Select(m => m.Want > 1 ? $"{m.Want} x {ItemName(m.Item)}" : ItemName(m.Item))));
 
@@ -435,7 +435,7 @@ public sealed partial class MapSidebarWindow
             EquipFashion(box);
         ImGui.EndDisabled();
         if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
-            ImGui.SetTooltip(Manual ? "Turn on automation in Settings to use this."
+            Hint.Text(Manual ? "Turn on automation in Settings to use this."
                 : "Puts on each piece from this list that's in your bags or armoury. Dyeing is done by hand.");
     }
 
@@ -589,7 +589,7 @@ public sealed partial class MapSidebarWindow
         ImGui.SameLine();
         Theme.Wrapped(wear.Colour, Theme.Text);
         if (ImGui.IsItemHovered() && wear.Dye > 0)
-            ImGui.SetTooltip($"Dyed with {ItemName(wear.Dye)}\n  {string.Join("\n  ", SourcesOf(wear.Dye))}");
+            Hint.Text($"Dyed with {ItemName(wear.Dye)}\n  {string.Join("\n  ", SourcesOf(wear.Dye))}");
     }
 
     // The piece and where it comes from on the left, its button or "have it" on the right.
@@ -615,7 +615,7 @@ public sealed partial class MapSidebarWindow
         ImGui.PopTextWrapPos();
         ImGui.EndGroup();
         if (ImGui.IsItemHovered())
-            ImGui.SetTooltip(WearTip(wear));
+            Hint.Text(WearTip(wear));
 
         if (label.Length == 0)
             return;
@@ -632,7 +632,7 @@ public sealed partial class MapSidebarWindow
             BuyFashion(buy);
         ImGui.EndDisabled();
         if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
-            ImGui.SetTooltip(Manual ? "Turn on automation in Settings to use this."
+            Hint.Text(Manual ? "Turn on automation in Settings to use this."
                 : "For gil: " + string.Join(", ", buy.Select(b => b.Want > 1 ? $"{b.Want} x {ItemName(b.Item)}" : ItemName(b.Item))));
     }
 

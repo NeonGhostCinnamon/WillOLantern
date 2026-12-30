@@ -91,10 +91,11 @@ public sealed partial class MapSidebarWindow
             return;
         }
 
-        if (Theme.Button($"Do their quests ({chosen.Count})##societies", new Vector2(-1f, 0f)))
+        if (Theme.Button($"Do their quests ({chosen.Count})##societies", new Vector2(BesideCog("Questionable", ImGui.GetFrameHeight()), 0f)))
             StartSocieties(chosen.Select(t => t.Id).ToList(), string.Join(", ", chosen.Select(t => t.Name)));
         if (ImGui.IsItemHovered())
-            ImGui.SetTooltip("Questionable accepts and does their dailies");
+            Hint.Text("Questionable accepts and does their dailies");
+        HandoffCog("societies", "Questionable", ImGui.GetFrameHeight());
     }
 
     // Right-click an expansion: do every society in it that's unlocked and not finished, ticked or not.
@@ -118,6 +119,7 @@ public sealed partial class MapSidebarWindow
             StartSocieties(open.Select(t => t.Id).ToList(), string.Join(", ", open.Select(t => t.Name)));
 
         plain?.Dispose();
+        Hint.MenuRow();
         ImGui.EndPopup();
     }
 
@@ -144,7 +146,7 @@ public sealed partial class MapSidebarWindow
 
         ImGui.EndDisabled();
         if (!maxed && !locked && ImGui.IsItemHovered())
-            ImGui.SetTooltip(here ? "Their quests are in this zone" : $"Their quests are in {ZoneName(tribe.Zone)}");
+            Hint.Text(here ? "Their quests are in this zone" : $"Their quests are in {ZoneName(tribe.Zone)}");
 
         if (!Manual && !locked)
         {
@@ -165,7 +167,7 @@ public sealed partial class MapSidebarWindow
             }
 
             if (ImGui.IsItemHovered())
-                ImGui.SetTooltip(here ? "Go to them" : $"Teleport to {ZoneName(tribe.Zone)}");
+                Hint.Text(here ? "Go to them" : $"Teleport to {ZoneName(tribe.Zone)}");
         }
 
         ImGui.Indent(indent);
@@ -182,7 +184,7 @@ public sealed partial class MapSidebarWindow
                 if (Theme.SmallButton($"Unlock with Questionable##society{tribe.Id}"))
                     StartSocieties(new List<uint> { tribe.Id }, tribe.Name);
                 if (ImGui.IsItemHovered())
-                    ImGui.SetTooltip("Questionable does the quests that unlock them, then their dailies");
+                    Hint.Text("Questionable does the quests that unlock them, then their dailies");
             }
         }
 

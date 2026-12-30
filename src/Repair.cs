@@ -277,7 +277,7 @@ public sealed partial class MapSidebarWindow
         }
 
         if (ImGui.IsItemHovered())
-            ImGui.SetTooltip(lowest < 100
+            Hint.Text(lowest < 100
                 ? $"Walks to the nearest mender and repairs what you're wearing, for gil"
                 : "Repair gear: nothing you're wearing needs it");
         ImGui.SetCursorScreenPos(after);

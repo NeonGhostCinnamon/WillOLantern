@@ -38,6 +38,9 @@ public sealed partial class MapSidebarWindow
 
         if (config.CardIconTint is { } tint)
             Shape(draw, shape == 0 ? 1 : shape, at, side, colourOf(tint), 0f);
+        if (config.CardIconBorder && config.Look("iconborder") is { StrokeWidth: > 0f } framed)
+            Shape(draw, shape == 0 ? 1 : shape, at, side, colourOf(framed.Stroke ?? new Vector4(0f, 0f, 0f, 1f)),
+                (config.CardIconBorderWidth + (framed.StrokeWidth.Value * 2f)) * Dalamud.Interface.Utility.ImGuiHelpers.GlobalScale);
         if (config.CardIconBorder)
             Shape(draw, shape == 0 ? 1 : shape, at, side, colourOf(config.CardIconBorderColour ?? Theme.Pink),
                 config.CardIconBorderWidth * Dalamud.Interface.Utility.ImGuiHelpers.GlobalScale);
@@ -111,35 +114,41 @@ public sealed partial class MapSidebarWindow
     private void DrawIconOptions()
     {
         var width = ImGui.GetFontSize() * 9f;
-        var tab = TabRow("icon", "Shape", "Colour", "Border");
+        var tab = config.CardWeather ? TabRow("icon", "Shape", "Colour", "Border") : 0;
         var shape = Math.Clamp(config.CardIconShape, 0, 5);
         if (tab == 0)
         {
-            var show = config.CardWeather;
-            if (ImGui.Checkbox("Show weather##icon", ref show))
+            Looks.Next = new() { Size = config.CardIconSize };
+            var show = Looks.Section("Weather icon", "its shape and size", "dot", false, config.CardWeather, out var toggled);
+            if (toggled)
             {
                 config.CardWeather = show;
                 saveConfig();
             }
 
-            ImGui.SetNextItemWidth(width);
-            if (Chevrons.Combo("Shape##icon", ref shape, IconShapes))
+            if (show)
             {
-                config.CardIconShape = shape;
-                saveConfig();
+                ImGui.SetNextItemWidth(width);
+                if (Chevrons.Combo("Shape##icon", ref shape, IconShapes))
+                {
+                    config.CardIconShape = shape;
+                    saveConfig();
+                }
+
+                var zoom = config.CardIconZoom;
+                if (Sliders.Int("Zoom in %##icon", ref zoom, 50, 300, "%d", width + ImGui.GetFrameHeight(), out var zoomed, 100))
+                    config.CardIconZoom = zoom;
+                if (zoomed)
+                    saveConfig();
+
+                var size = config.CardIconSize;
+                if (Sliders.Int("Size %##icon", ref size, 50, 200, "%d", width + ImGui.GetFrameHeight(), out var sized, 100))
+                    config.CardIconSize = size;
+                if (sized)
+                    saveConfig();
             }
 
-            var zoom = config.CardIconZoom;
-            if (Sliders.Int("Zoom in %##icon", ref zoom, 50, 300, "%d", width + ImGui.GetFrameHeight(), out var zoomed, 100))
-                config.CardIconZoom = zoom;
-            if (zoomed)
-                saveConfig();
-
-            var size = config.CardIconSize;
-            if (Sliders.Int("Size %##icon", ref size, 50, 200, "%d", width + ImGui.GetFrameHeight(), out var sized, 100))
-                config.CardIconSize = size;
-            if (sized)
-                saveConfig();
+            Looks.End();
         }
         else if (tab == 1)
         {
@@ -156,28 +165,33 @@ public sealed partial class MapSidebarWindow
                 if (value is not { } colour)
                     return;
                 ImGui.SameLine();
-                if (ImGui.ColorEdit4($"##iconcolour{label}", ref colour, ImGuiColorEditFlags.NoInputs | ImGuiColorEditFlags.AlphaBar))
+                if (Looks.Colour($"##iconcolour{label}", ref colour, ImGuiColorEditFlags.NoInputs | ImGuiColorEditFlags.AlphaBar))
                 {
                     set(colour);
                     saveConfig();
                 }
             }
 
+            Looks.Next = new() { Colour = config.CardIconTint ?? config.CardIconPlate };
+            Looks.Section("Icon colours", "over and behind the weather icon", "dot");
             Optional("Overlay colour", config.CardIconTint, Theme.Pink with { W = 0.35f }, v => config.CardIconTint = v);
             if (shape > 0)
             {
                 var back = config.CardIconPlate ?? new Vector4(0.16f, 0.14f, 0.30f, 0.85f);
-                if (ImGui.ColorEdit4("Background##icon", ref back, ImGuiColorEditFlags.NoInputs | ImGuiColorEditFlags.AlphaBar))
+                if (Looks.Colour("Background##icon", ref back, ImGuiColorEditFlags.NoInputs | ImGuiColorEditFlags.AlphaBar))
                 {
                     config.CardIconPlate = back;
                     saveConfig();
                 }
             }
+
+            Looks.End();
         }
         else
         {
-            var border = config.CardIconBorder;
-            if (ImGui.Checkbox("Border##icon", ref border))
+            Looks.Next = new() { Colour = config.CardIconBorderColour ?? Theme.Pink, Thickness = config.CardIconBorderWidth };
+            var border = Looks.Section("Icon border", "the line around the weather icon", "box", true, config.CardIconBorder, out var toggled);
+            if (toggled)
             {
                 config.CardIconBorder = border;
                 saveConfig();
@@ -186,8 +200,7 @@ public sealed partial class MapSidebarWindow
             if (border)
             {
                 var edge = config.CardIconBorderColour ?? Theme.Pink;
-                ImGui.SameLine();
-                if (ImGui.ColorEdit4("Colour##iconborder", ref edge, ImGuiColorEditFlags.NoInputs))
+                if (Looks.Colour("Colour##iconborder", ref edge, ImGuiColorEditFlags.NoInputs))
                 {
                     config.CardIconBorderColour = edge;
                     saveConfig();
@@ -199,9 +212,11 @@ public sealed partial class MapSidebarWindow
                 if (done)
                     saveConfig();
             }
+
+            Looks.End();
         }
 
-        if (Theme.SmallButton("Usual appearance##icon"))
+        if (config.CardWeather && Theme.SmallButton("Usual appearance##icon"))
         {
             ResetWeatherIcon();
             saveConfig();

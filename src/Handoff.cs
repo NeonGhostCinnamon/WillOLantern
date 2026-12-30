@@ -23,6 +23,9 @@ public static class Handoff
     /// <summary>Stands in for a stop command where WahTools is asked directly; its chat command only opens a page.</summary>
     public const string WahCatch = "ipc:wah.catch";
 
+    /// <summary>Stands in for a stop command where vsatisfy is asked directly.</summary>
+    public const string DeliveryStop = "ipc:vsatisfy.stop";
+
     // The name WahTools knows the job by.
     private const string Us = "Will-o-Lantern";
 
@@ -83,6 +86,21 @@ public static class Handoff
         // A list handed over through a plugin's own calls is stopped the same way.
         if (GatherIpc.Cancel(stop == "/gatherchill stop" ? "chill" : stop == "/gatherbuddy auto off" ? "gbr" : string.Empty, log))
             return;
+
+        if (stop == DeliveryStop)
+        {
+            try
+            {
+                global::MapSidebar.Plugin.PluginInterface.GetIpcSubscriber<object>("vsatisfy.Stop").InvokeAction();
+                log.Information("[Handoff] Asked vsatisfy to stop.");
+            }
+            catch (Exception ex)
+            {
+                log.Warning(ex, "[Handoff] Could not ask vsatisfy to stop.");
+            }
+
+            return;
+        }
 
         if (stop != WahCatch)
         {
@@ -158,7 +176,7 @@ public static class Handoff
 
         var command = (target.Id == "custom" ? custom : target.Start).Replace(placeholder, value).Trim();
         if (!command.StartsWith('/'))
-            return "Set the command in Settings under Hand-off.";
+            return "Set the command in Settings under Automation.";
 
         var sent = commands.ProcessCommand(command);
         log.Information("[Handoff] Sent '{0}' to {1}: {2}.", command, target.Label, sent ? "taken" : "no such command");

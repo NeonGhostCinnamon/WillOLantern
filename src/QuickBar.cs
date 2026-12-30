@@ -81,7 +81,7 @@ public sealed partial class MapSidebarWindow
         }
 
         if (ImGui.IsItemHovered())
-            ImGui.SetTooltip("Add your own button\nRight-click to hide it");
+            Hint.Text("Add your own button\nRight-click to hide it");
         if (ImGui.BeginPopupContextItem("##hidequickadd"))
         {
             if (ImGui.Selectable("Hide this button"))
@@ -90,6 +90,7 @@ public sealed partial class MapSidebarWindow
                 saveConfig();
             }
 
+            Hint.MenuRow();
             ImGui.EndPopup();
         }
         if (quickNew != null && ImGui.BeginPopup("##quicknew"))
@@ -108,6 +109,7 @@ public sealed partial class MapSidebarWindow
                 ImGui.CloseCurrentPopup();
             }
 
+            Hint.MenuRow();
             ImGui.EndPopup();
         }
     }
@@ -166,7 +168,7 @@ public sealed partial class MapSidebarWindow
                     Ripple();
                 HideMenu("tips");
                 if (ImGui.IsItemHovered() && free)
-                    ImGui.SetTooltip(newer != null ? $"Update available: version {newer}" : "Welcome and tips");
+                    Hint.Text(newer != null ? $"Update available: version {newer}" : "Welcome and tips");
                 return false;
             case "cog":
                 DrawCog(size);
@@ -210,6 +212,7 @@ public sealed partial class MapSidebarWindow
         HideRow(key);
         ImGui.TextColored(Theme.Muted, "Settings brings it back.");
         plain?.Dispose();
+        Hint.MenuRow();
         ImGui.EndPopup();
     }
 
@@ -219,7 +222,7 @@ public sealed partial class MapSidebarWindow
         if (Theme.IconCircle($"##quick{button.Id}", (FontAwesomeIcon)button.Icon, Theme.Text, size) && quickDrag == null)
             RunQuick(button.Command);
         if (ImGui.IsItemHovered() && quickDrag == null)
-            ImGui.SetTooltip($"{(button.Name.Length > 0 ? button.Name : button.Command)}\nRight-click to change it, drag to move it");
+            Hint.Text($"{(button.Name.Length > 0 ? button.Name : button.Command)}\nRight-click to change it, drag to move it");
 
         var changed = false;
         if (ImGui.BeginPopupContextItem($"##quickmenu{button.Id}"))
@@ -239,12 +242,19 @@ public sealed partial class MapSidebarWindow
                 ImGui.CloseCurrentPopup();
             }
 
+            if (MenuFoot("Puts the icon back as it started; the name and command stay"))
+            {
+                button.Icon = new QuickButton().Icon;
+                saveConfig();
+            }
+
             if (changed)
             {
                 saveConfig();
                 ImGui.CloseCurrentPopup();
             }
 
+            Hint.MenuRow();
             ImGui.EndPopup();
         }
 
@@ -254,6 +264,12 @@ public sealed partial class MapSidebarWindow
     private void QuickFields(QuickButton button)
     {
         var scale = Dalamud.Interface.Utility.ImGuiHelpers.GlobalScale;
+        Looks.BeginPreview();
+        Theme.IconCircle("##quickshown", (FontAwesomeIcon)button.Icon, Theme.AccentText, ImGui.GetFrameHeight() * 1.4f);
+        ImGui.SameLine();
+        ImGui.AlignTextToFramePadding();
+        ImGui.TextUnformatted(button.Name.Length > 0 ? button.Name : "Your button");
+        Looks.EndPreview();
         var name = button.Name;
         ImGui.SetNextItemWidth(220f * scale);
         if (ImGui.InputTextWithHint("##quickname", "Name (shown on hover)", ref name, 40))
@@ -313,7 +329,7 @@ public sealed partial class MapSidebarWindow
         }
 
         if (ImGui.IsItemHovered())
-            ImGui.SetTooltip(showing ? "Hide the timers"
+            Hint.Text(showing ? "Hide the timers"
                 : "Show the timers" + (StripRows().Count == 0 ? " (none are ticked yet: right-click the time)" : string.Empty));
     }
 
@@ -327,13 +343,17 @@ public sealed partial class MapSidebarWindow
         }
 
         if (ImGui.IsItemHovered())
-            ImGui.SetTooltip((config.CardMe ? "Hide your pixel self" : "Show your pixel self") + "\nRight-click for its options");
+            Hint.Text((config.CardMe ? "Hide your pixel self" : "Show your pixel self") + "\nRight-click for its options");
         if (ImGui.BeginPopupContextItem("##quickselfmenu"))
         {
             ImGui.TextColored(Theme.AccentText, "Your pixel self");
+            SelfPreview();
             DrawSelfOptions();
             ImGui.Separator();
             HideRow("self");
+            if (MenuFoot("Puts your pixel self's choices back as they started"))
+                UsualSelf();
+            Hint.MenuRow();
             ImGui.EndPopup();
         }
     }

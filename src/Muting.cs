@@ -170,6 +170,6 @@ public sealed partial class MapSidebarWindow
     private void MuterTip(bool needsAsking = false)
     {
         if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
-            ImGui.SetTooltip(needsAsking && muterAsks.Length == 0 ? "Uses Will-o-Muter\nNeeds its next update" : "Uses Will-o-Muter");
+            Hint.Text(needsAsking && muterAsks.Length == 0 ? "Uses Will-o-Muter\nNeeds its next update" : "Uses Will-o-Muter");
     }
 }

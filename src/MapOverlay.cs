@@ -59,6 +59,9 @@ public sealed class MapOverlay
     /// <summary>A spot to ring for one frame, such as the aetheryte being pointed at in the teleport list.</summary>
     public Vector3? Highlight { get; set; }
 
+    /// <summary>The settings the respawn rings are drawn by.</summary>
+    public Configuration? Looks { get; set; }
+
     /// <summary>The places of whatever is pointed at in a list, ringed for one frame, ticked or not.</summary>
     public List<Vector3> Pointed { get; } = new();
 
@@ -120,7 +123,6 @@ public sealed class MapOverlay
 
         if (route.Count > 0)
             drawList.AddCircleFilled(last, 4f * ImGuiHelpers.GlobalScale, ImGui.GetColorU32(Theme.BrandPink));
-        (Vector2 At, TimeSpan Left)? hovered = null;
         // Each name is written once; its other spots are known by their colour.
         var written = new HashSet<string>();
         // One group per entry: its points are split into areas, each shaded and named once.
@@ -157,6 +159,7 @@ public sealed class MapOverlay
             // The biggest area first, so that is the one that gets the name.
             var areas = Zones.Cluster(entry.Select(p => new Vector2(p.World.X, p.World.Z))).OrderByDescending(a => a.Count);
             var total = entry.Count();
+            var up = entry.Count(p => !dead.ContainsKey(p.World));
             foreach (var area in areas)
             {
                 var spots = area.Select(p => ToScreen(new Vector3(p.X, 0, p.Y))).ToList();
@@ -176,6 +179,7 @@ public sealed class MapOverlay
 
                 foreach (var at in living)
                 {
+                    Stroked(drawList, at, dot, dot * 2.2f, entry.Key.Icon, tint, line);
                     if (Icons.Draw(drawList, at, dot * 2.2f, entry.Key.Icon, tint, edge, line))
                         continue;
 
@@ -185,20 +189,27 @@ public sealed class MapOverlay
                 }
 
                 // Where one of this area's monsters died: a small ring that fills until it is due back.
-                TimeSpan? next = null;
                 foreach (var (world, wait) in dead)
                 {
                     if (!rings || wait.Total <= TimeSpan.Zero || !area.Contains(new Vector2(world.X, world.Z)))
                         continue;
 
-                    if (next == null || wait.Left < next)
-                        next = wait.Left;
                     var at = ToScreen(world);
                     var small = radius * 0.8f;
-                    Ring(drawList, at, small, wait, tint, 2f * ImGuiHelpers.GlobalScale);
-                    // The exact time only for the ring the mouse is on.
-                    if (Vector2.Distance(ImGui.GetMousePos(), at) <= small + (3f * ImGuiHelpers.GlobalScale))
-                        hovered = (at, wait.Left);
+                    small *= (Looks?.RingSize ?? 100) / 100f;
+                    if (Looks?.RingShow != false)
+                    {
+                        if (Looks?.Look("ring") is { StrokeWidth: > 0f } framed)
+                            drawList.AddCircle(at, small, ImGui.GetColorU32(framed.Stroke ?? new Vector4(0f, 0f, 0f, 1f)), 0,
+                                ((Looks?.RingThickness ?? 2) + (framed.StrokeWidth.Value * 2f)) * ImGuiHelpers.GlobalScale);
+                        Ring(drawList, at, small, wait, Looks?.RingColor is { } own ? ImGui.GetColorU32(own) : tint,
+                        (Looks?.RingThickness ?? 2) * ImGuiHelpers.GlobalScale);
+                    }
+
+                    var counting = Looks?.Look("countdown");
+                    using var countFont = Fonts.Push(counting?.Font ?? 0);
+                    if (Looks?.RingCountdown != false)
+                        Label(drawList, at, small, 0.9f * (Looks?.RingText ?? 100) / 100f, ImGui.GetColorU32(Looks?.RingTextColor ?? Vector4.One), $"{wait.Left:m\\:ss}", ImGui.GetColorU32(Looks?.RingTextBorderColor ?? new Vector4(0f, 0f, 0f, 1f)), Looks?.RingTextBorder ?? 2, counting?.Weight ?? 0f);
                 }
 
                 // With shading, one name in the middle of the area; without, one beside every dot.
@@ -208,16 +219,16 @@ public sealed class MapOverlay
                         break;
 
                     var label = total > 1 ? $"{entry.Key.Name} x{total}" : entry.Key.Name;
-                    Label(drawList, at, !grouped && Icons.IsPicture(entry.Key.Icon) ? dot * 2.2f : dot, entry.Key.Size.Y, ImGui.GetColorU32(entry.Key.Text.Color), label, ImGui.GetColorU32(entry.Key.Text.Border), entry.Key.Text.Width);
-                }
+                    if (total > 1 && up < total)
+                        label += $" ({up} up)";
+                    var named = Looks?.Look("mapname");
+                    if (named?.Off == true)
+                        break;
 
-                if (next is { } soonest)
-                {
-                    // Under the area's name, or under the spots when every one of them is down.
-                    var middle = spots.Aggregate(Vector2.Zero, (sum, p) => sum + p) / spots.Count;
-                    var under = grouped || living.Count == 0 ? middle : living[0];
-                    Label(drawList, under + new Vector2(0, ImGui.GetFontSize() * entry.Key.Size.Y), dot, entry.Key.Size.Y,
-                        ImGui.GetColorU32(Vector4.One), $"next {soonest:m\\:ss}", ImGui.GetColorU32(new Vector4(0f, 0f, 0f, 1f)), 1f);
+                    using var nameFont = Fonts.Push(named?.Font ?? 0);
+                    Label(drawList, at, !grouped && Icons.IsPicture(entry.Key.Icon) ? dot * 2.2f : dot, entry.Key.Size.Y * (named?.Size ?? 100) / 100f,
+                        ImGui.GetColorU32(entry.Key.Text.Color), label, ImGui.GetColorU32(entry.Key.Text.Border),
+                        entry.Key.Text.Width, named?.Weight ?? 0f);
                 }
             }
         }
@@ -249,10 +260,6 @@ public sealed class MapOverlay
 
             Pointed.Clear();
         }
-
-        // Last, so it sits on top of everything else.
-        if (hovered is { } pointed)
-            Label(drawList, pointed.At, radius, 1.1f, ImGui.GetColorU32(Vector4.One), $"{pointed.Left:m\\:ss}", ImGui.GetColorU32(new Vector4(0f, 0f, 0f, 1f)), 2f);
 
         drawList.PopClipRect();
     }
@@ -320,6 +327,7 @@ public sealed class MapOverlay
 
             // Smaller than on the world map, and never so big that it covers the minimap.
             var dot = Math.Clamp(3.5f * point.Size.X, 2f, 8f) * ImGuiHelpers.GlobalScale;
+            Stroked(drawList, centre + offset, dot, dot * 1.8f, point.Icon, ImGui.GetColorU32(point.Color), Math.Min(point.BorderWidth, 2f));
             if (Icons.Draw(drawList, centre + offset, dot * 1.8f, point.Icon, ImGui.GetColorU32(point.Color),
                     ImGui.GetColorU32(point.Border), Math.Min(point.BorderWidth, 2f)))
                 continue;
@@ -334,12 +342,26 @@ public sealed class MapOverlay
             var offset = new Vector2(world.X - player.Position.X, world.Z - player.Position.Z) * perYalm;
             offset = new Vector2((cos * offset.X) - (sin * offset.Y), (sin * offset.X) + (cos * offset.Y));
             if (offset.Length() <= reach && wait.Total > TimeSpan.Zero)
-                Ring(drawList, centre + offset, 4f * ImGuiHelpers.GlobalScale, wait, ImGui.GetColorU32(Theme.BrandPink), 2f);
+                if (Looks?.RingShow != false)
+                    Ring(drawList, centre + offset, 4f * ImGuiHelpers.GlobalScale * (Looks?.RingSize ?? 100) / 100f, wait,
+                    ImGui.GetColorU32(Looks?.RingColor ?? Theme.BrandPink), Looks?.RingThickness ?? 2);
         }
     }
 
+    // The stroke outside a mark's outline, drawn first so the outline and mark sit on it.
+    private void Stroked(ImDrawListPtr drawList, Vector2 at, float dot, float half, string icon, uint tint, float line)
+    {
+        if (line <= 0f || Looks?.Look("iconoutline") is not { Off: false, StrokeWidth: > 0f } all)
+            return;
+
+        var colour = ImGui.GetColorU32(all.Stroke ?? new Vector4(1f, 1f, 1f, 1f));
+        var wide = line + (all.StrokeWidth.Value * 2f);
+        if (!Icons.Draw(drawList, at, half, icon, tint, colour, wide))
+            drawList.AddCircle(at, dot, colour, 0, wide);
+    }
+
     // A name beside a dot, outlined so it reads on any map, at the entry's text size.
-    internal static void Label(ImDrawListPtr drawList, Vector2 at, float dot, float textScale, uint tint, string label, uint edge, float border)
+    internal static void Label(ImDrawListPtr drawList, Vector2 at, float dot, float textScale, uint tint, string label, uint edge, float border, float weight = 0f)
     {
         if (label.Length == 0 || label.StartsWith(NoName, StringComparison.Ordinal))
             return;
@@ -361,6 +383,8 @@ public sealed class MapOverlay
         }
 
         drawList.AddText(font, size, text, tint, label);
+        for (var extra = 0.5f; extra <= weight + 0.01f; extra += 0.5f)
+            drawList.AddText(font, size, text + new Vector2(extra, 0f), tint, label);
     }
 
     // Records the map node values when they change, with where the player lands, to check the maths against.

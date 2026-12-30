@@ -65,7 +65,11 @@ public sealed partial class Gather
         this.targetManager = targetManager;
         this.gameGui = gameGui;
         this.data = data;
+        Node = new NodeWatch(gameGui, condition, clientState, objectTable, targetManager, log);
     }
+
+    /// <summary>Leaving a node, and noticing being stranded on one.</summary>
+    public NodeWatch Node { get; }
 
     public bool Active { get; private set; }
     public bool Paused { get; private set; }
@@ -538,11 +542,28 @@ public sealed partial class Gather
                 }
             }
 
+            // A treasure map is down to luck, and new nodes only come up once others are used up. So a node without
+            // one is still worked to the end: its shards if it has any, or whatever it has.
+            if (found < 0 && MapRun && config.MapShards)
+            {
+                for (var i = 0; i < 8 && 6 + (i * 11) < addon->AtkValuesCount; i++)
+                {
+                    var item = addon->AtkValues[6 + (i * 11)].UInt % 1000000;
+                    if (item == 0 || (found >= 0 && item >= 20))
+                        continue;
+
+                    (found, instead) = (i, true);
+                    // Shards, crystals and clusters are the item numbers under 20.
+                    if (item < 20)
+                        break;
+                }
+            }
+
             // Items that only turn up sometimes are given five times as long.
             if (found < 0 && ++misses >= config.GatherMisses * (MayBeMissing() ? 5 : 1))
             {
                 finished = $"Gather stopped: nothing you ticked was in the last {misses} nodes.";
-                addon->Close(true);
+                Node.Leave("too many nodes without a ticked item");
                 Stop();
                 return;
             }
@@ -563,7 +584,7 @@ public sealed partial class Gather
             if (targetManager.Target is { } stuck)
                 skipped.Add(stuck.GameObjectId);
             lastClick.Restart();
-            addon->Close(true);
+            Node.Leave(slot < 0 ? "nothing here to take" : "clicking was not getting anywhere");
             return;
         }
 
@@ -582,14 +603,14 @@ public sealed partial class Gather
 
     private bool fallingBack;
 
+    // Looking for a treasure map, which goes on until one turns up.
+    private bool MapRun => targets.Any(t => TreasureMaps.All.Any(m => m.Map == t.Item));
+
     private void CloseNode()
     {
-        unsafe
-        {
-            var pointer = gameGui.GetAddonByName("Gathering");
-            if (!pointer.IsNull && pointer.IsVisible)
-                ((AtkUnitBase*)pointer.Address)->Close(true);
-        }
+        var pointer = gameGui.GetAddonByName("Gathering");
+        if (!pointer.IsNull && pointer.IsVisible)
+            Node.Leave("got everything ticked");
     }
 
     internal static unsafe bool Equip(uint job)

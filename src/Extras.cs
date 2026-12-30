@@ -24,6 +24,9 @@ public sealed class RunRecord
 {
     public DateTime At { get; set; }
     public string Summary { get; set; } = string.Empty;
+
+    /// <summary>Hunting, Gathering, Fishing or FATEs; empty on runs kept before this was.</summary>
+    public string Kind { get; set; } = string.Empty;
 }
 
 /// <summary>Things around a run: warnings before it, gear and food during it, sounds and history after it.</summary>
@@ -34,7 +37,7 @@ public sealed class Extras : IDisposable
     private static readonly string[] Private =
     {
         nameof(Configuration.AutomationOn),
-        "DiscordWebhook", "CombatStartCommand", "CombatStopCommand", "GatherCommand", "HuntCommand", "FishCommand",
+        "DiscordWebhook", "HandedPlugin", "HandedStop", "HandedJob", "HandedGame", "CombatStartCommand", "CombatStopCommand", "GatherCommand", "HuntCommand", "FishCommand",
         "TurnedOn", "TurnedOnSession", "HuntTold", "RunHistory", "Selection",
     };
 
@@ -84,7 +87,8 @@ public sealed class Extras : IDisposable
     public void Alarm(string text)
     {
         chat.Say(text);
-        Sound();
+        if (config.AlarmSound)
+            Sound();
     }
 
     /// <summary>A run has just begun: say what would stop it working.</summary>
@@ -150,10 +154,10 @@ public sealed class Extras : IDisposable
     }
 
     /// <summary>A run has ended with these lines to say about it.</summary>
-    public void Ended(List<string> lines)
+    public void Ended(List<string> lines, string kind)
     {
         var summary = string.Join(" \u00b7 ", lines);
-        config.RunHistory.Insert(0, new RunRecord { At = DateTime.Now, Summary = summary });
+        config.RunHistory.Insert(0, new RunRecord { At = DateTime.Now, Summary = summary, Kind = kind });
         if (config.RunHistory.Count > 30)
             config.RunHistory.RemoveRange(30, config.RunHistory.Count - 30);
         pluginInterface.SavePluginConfig(config);

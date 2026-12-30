@@ -96,6 +96,7 @@ public sealed partial class MapSidebarWindow
             jumpHeld = ImGui.GetTime();
         else if (ImGui.GetTime() - jumpHeld > 0.5 || quickDrag != null)
             ImGui.CloseCurrentPopup();
+        Hint.MenuRow();
         ImGui.EndPopup();
     }
 
@@ -185,7 +186,7 @@ public sealed partial class MapSidebarWindow
         if (over)
         {
             ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
-            ImGui.SetTooltip($"Teleport to {jump.Name} for {jump.Cost:N0} gil");
+            Hint.Text($"Teleport to {jump.Name} for {jump.Cost:N0} gil");
             // A place in this zone is ringed on the map while it's pointed at.
             if (jump.Zone == clientState.TerritoryType && groupedEntities.Values.SelectMany(g => g)
                     .FirstOrDefault(e => e.Crystal && e.DataId == jump.Id) is { } crystal)
@@ -221,6 +222,6 @@ public sealed partial class MapSidebarWindow
         }
 
         if (ImGui.IsItemHovered())
-            ImGui.SetTooltip(kept ? "Remove from favourites" : "Add to favourites");
+            Hint.Text(kept ? "Remove from favourites" : "Add to favourites");
     }
 }

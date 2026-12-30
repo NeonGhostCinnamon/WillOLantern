@@ -53,6 +53,7 @@ public sealed partial class MapSidebarWindow
             (fishInfo, fishBuying) = ((item, key), false);
 
         plain?.Dispose();
+        Hint.MenuRow();
         ImGui.EndPopup();
     }
 

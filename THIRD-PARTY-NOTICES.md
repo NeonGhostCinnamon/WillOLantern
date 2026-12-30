@@ -11,8 +11,10 @@ because it includes data from projects under that licence and the GPL v3.
 | Data/fish_info.json | WahTools, via the WahToolsCinnamon copy of its `Data/Feesh/fish.json` | AGPL-3.0 (LICENSE.md) | Kept only each fish's tug, hookset, bait, mooch chain, time window, weather and intuition length. |
 | Data/monster_spawns.csv | FFXIV Teamcraft (https://github.com/ffxiv-teamcraft/ffxiv-teamcraft), `monsters.json`, Copyright (c) 2017 Flavien Normand | MIT (licenses/MIT-FFXIV-Teamcraft.txt) | Converted to CSV, nearby points merged. |
 | Data/monster_spawns.csv (added hunt mark points) | LuminaSupplemental by Critical-Impact (https://github.com/Critical-Impact/LuminaSupplemental), `MobSpawn.csv` | GPL-3.0 (licenses/GPL-3.0.txt) | Hunt mark points only, converted to the same columns. |
+| Data/monster_spawns.csv (added hunting log points) | Hunty by Infi (https://github.com/Infiziert90/Hunty), `monsters.json`, Copyright (c) 2024 Infi | MIT (licenses/MIT-Hunty.txt) | Only monsters the other sources have no spot for on that map; position only, no height or level. |
 | Data/monster_drops.csv | LuminaSupplemental, `MobDrop.csv` | GPL-3.0 (licenses/GPL-3.0.txt) | None. |
 | Data/node_positions.json | GatherBuddy Reborn (https://github.com/FFXIV-CombatReborn/GatherBuddyReborn), `GatherBuddy/CustomInfo/world_locations.json` | Apache-2.0 (licenses/Apache-2.0.txt) | None, apart from the file name. |
+| Treasure map node table (src/TreasureMaps.cs) | GatherBuddy Reborn (https://github.com/FFXIV-CombatReborn/GatherBuddyReborn), `GatherBuddy.GameData/Data/HiddenMaps.cs` | Apache-2.0 (licenses/Apache-2.0.txt) | Rewritten as a C# table; a repeated number dropped. |
 | images/discord.png | The Discord logo, a trademark of Discord Inc. | Discord brand guidelines | Used only on the button that links to the Discord server. |
 | Nunito-Black.ttf | Nunito font | SIL Open Font License 1.1 (Nunito-OFL.txt) | None. |
 

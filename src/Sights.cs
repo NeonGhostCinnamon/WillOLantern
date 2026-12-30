@@ -178,7 +178,7 @@ public sealed partial class MapSidebarWindow
         }
 
         if (ImGui.IsItemHovered())
-            ImGui.SetTooltip("Go there");
+            Hint.Text("Go there");
 
         ImGui.SetCursorScreenPos(new Vector2(from.X + pad, Math.Max(below.Y, from.Y + pad + button)));
         DrawSightNeeds(sight);
@@ -187,9 +187,8 @@ public sealed partial class MapSidebarWindow
         var to = new Vector2(from.X + width, ImGui.GetItemRectMax().Y + pad);
         if (ImGui.IsMouseHoveringRect(from, to) && ImGui.IsWindowHovered())
             overlay.Pointed.Add(sight.At);
-        if ((overIcon || overName) && sight.About.Length > 0)
+        if ((overIcon || overName) && sight.About.Length > 0 && Hint.Begin("tip:sight", "Sightseeing vista details"))
         {
-            ImGui.BeginTooltip();
             ImGui.PushTextWrapPos(ImGui.GetFontSize() * 24f);
             ImGui.TextUnformatted($"{sight.Command} at the spot\n\n{sight.About}");
             ImGui.PopTextWrapPos();
@@ -233,7 +232,7 @@ public sealed partial class MapSidebarWindow
             else
                 ImGui.TextColored(Theme.Muted, name);
             if (ImGui.IsItemHovered())
-                ImGui.SetTooltip(name);
+                Hint.Text(name);
         }
     }
 }

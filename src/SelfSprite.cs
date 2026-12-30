@@ -47,6 +47,8 @@ public static partial class SelfSprite
         /// <summary>Weapon out.</summary>
         public bool Armed;
         public bool Raining;
+        /// <summary>Fishing: the line is out in the water, so the rod is drawn without its own line and lure.</summary>
+        public bool Cast;
         /// <summary>The game is set to hide headgear.</summary>
         public bool NoHat;
         /// <summary>0 none, 1 or 2 as the z drifts up.</summary>
@@ -142,6 +144,37 @@ public static partial class SelfSprite
         }
 
         return all;
+    }
+
+    private static readonly Dictionary<Drawing, Drawing> Bare = new(ReferenceEqualityComparer.Instance);
+
+    // What's in the hands: a fisher's rod loses its hanging line and lure while the line is cast.
+    private static Drawing? InHand(Figure f)
+    {
+        var drawing = Find(f.Job, f.Female, f.Armed);
+        if (!f.Cast || f.Job != 18 || drawing == null)
+            return drawing;
+        if (Bare.TryGetValue(drawing, out var kept))
+            return kept;
+
+        // Row by row from under the tip to the lure: the rod is the first run of cells, and the rest hangs off it.
+        var off = new HashSet<(int X, int Y)>();
+        foreach (var row in drawing.Whole.Keys.Where(c => c.Y is >= -1 and <= 16).GroupBy(c => c.Y))
+        {
+            var across = row.OrderBy(c => c.X).ToList();
+            var rod = 1;
+            while (rod < across.Count && across[rod].X == across[rod - 1].X + 1)
+                rod++;
+            // At the lure the two touch, so the rod is known by its width there.
+            if (row.Key is 14 or 15)
+                rod = Math.Min(rod, 4);
+            off.UnionWith(across.Skip(rod));
+        }
+
+        return Bare[drawing] = new Drawing(
+            drawing.Cells.Where(c => !(off.Contains((c.X, c.Y)) && drawing.Weapon.Contains((c.X, c.Y)))).ToList(),
+            drawing.Weapon.Where(c => !off.Contains(c)).ToHashSet(),
+            drawing.Whole.Where(c => !off.Contains(c.Key)).ToDictionary(c => c.Key, c => c.Value));
     }
 
     private static Drawing? Find(uint job, bool female, bool drawn)
@@ -317,7 +350,7 @@ public static partial class SelfSprite
                 cells[at] = colour;
         }
 
-        var drawing = Find(f.Job, f.Female, f.Armed);
+        var drawing = InHand(f);
         // The design's own main colours, taken with the weapon away, are what your gear's colours replace.
         var dyes = Dyes(Find(f.Job, f.Female, false), p);
         Vector3 Own((int X, int Y, Vector3 Colour, char Role, bool Over) c) => c.Role switch

@@ -1,6 +1,7 @@
 ﻿using System.Numerics;
 using System;
 using System.Collections.Generic;
+using System.Text.RegularExpressions;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Interface.Utility;
 
@@ -16,35 +17,20 @@ internal static class Sliders
     public static bool Float(string label, ref float value, float min, float max, string format, float width, out bool done, float? usual = null)
     {
         ImGui.BeginGroup();
-        var box = 52f * ImGuiHelpers.GlobalScale;
-        var extra = usual == null ? 0f : ImGui.GetFrameHeight() + ImGui.GetStyle().ItemSpacing.X;
-        ImGui.SetNextItemWidth(Math.Max(width - box - extra - ImGui.GetStyle().ItemSpacing.X, box));
-        var changed = ImGui.SliderFloat($"##bar{label}", ref value, min, max, format);
+        var box = Box(format, max);
+        var room = Room(box, width);
+        ImGui.SetNextItemWidth(room);
+        // The number is written beside the bar, where the handle can't cover it.
+        var changed = ImGui.SliderFloat($"##bar{label}", ref value, min, max, " ");
         done = ImGui.IsItemDeactivatedAfterEdit();
-
-        ImGui.SameLine();
-        ImGui.SetNextItemWidth(box);
-        var id = ImGui.GetID(label);
-        var typed = typing.TryGetValue(id, out var soFar) ? soFar : value;
-        if (ImGui.InputFloat(label, ref typed, 0f, 0f, "%.1f"))
-            typing[id] = typed;
-        if (ImGui.IsItemDeactivatedAfterEdit() && typing.Remove(id, out var finished))
-        {
-            value = Math.Clamp(finished, min, max);
-            changed = done = true;
-        }
-        else if (!ImGui.IsItemActive())
-        {
-            typing.Remove(id);
-        }
-
-        if (usual is { } normal && Reset(label))
+        if (usual is { } normal && ResetAsked())
         {
             value = normal;
-            typing.Remove(id);
             changed = done = true;
         }
 
+        if (Typed(label, ref value, min, max, format, box))
+            changed = done = true;
         ImGui.EndGroup();
         return changed;
     }
@@ -55,45 +41,74 @@ internal static class Sliders
         ImGui.SameLine();
         var pressed = Theme.IconCircle($"##reset{id}", Dalamud.Interface.FontAwesomeIcon.Undo, Theme.Muted, ImGui.GetFrameHeight());
         if (ImGui.IsItemHovered())
-            ImGui.SetTooltip("Reset");
+            Hint.Text("Reset");
         return pressed;
     }
 
     public static bool Int(string label, ref int value, int min, int max, string format, float width, out bool done, int? usual = null)
     {
         ImGui.BeginGroup();
-        var box = 52f * ImGuiHelpers.GlobalScale;
-        var extra = usual == null ? 0f : ImGui.GetFrameHeight() + ImGui.GetStyle().ItemSpacing.X;
-        ImGui.SetNextItemWidth(Math.Max(width - box - extra - ImGui.GetStyle().ItemSpacing.X, box));
-        var changed = ImGui.SliderInt($"##bar{label}", ref value, min, max, format);
+        var box = Box(format, max);
+        var room = Room(box, width);
+        ImGui.SetNextItemWidth(room);
+        var changed = ImGui.SliderInt($"##bar{label}", ref value, min, max, " ");
         done = ImGui.IsItemDeactivatedAfterEdit();
-
-        ImGui.SameLine();
-        ImGui.SetNextItemWidth(box);
-        var id = ImGui.GetID(label);
-        var typed = typing.TryGetValue(id, out var soFar) ? (int)soFar : value;
-        if (ImGui.InputInt(label, ref typed, 0, 0))
-            typing[id] = typed;
-        if (ImGui.IsItemDeactivatedAfterEdit() && typing.Remove(id, out var finished))
-        {
-            value = Math.Clamp((int)finished, min, max);
-            changed = done = true;
-        }
-        else if (!ImGui.IsItemActive())
-        {
-            typing.Remove(id);
-        }
-
-        if (usual is { } normal && Reset(label))
+        if (usual is { } normal && ResetAsked())
         {
             value = normal;
-            typing.Remove(id);
+            changed = done = true;
+        }
+
+        float number = value;
+        if (Typed(label, ref number, min, max, format, box))
+        {
+            value = (int)number;
             changed = done = true;
         }
 
         ImGui.EndGroup();
         return changed;
     }
+
+    // Wide enough for the biggest number with its unit.
+    private static float Box(string format, float max) =>
+        Math.Max(ImGui.CalcTextSize(Show(Unit(format), max)).X + (ImGui.GetStyle().FramePadding.X * 2f) + (6f * ImGuiHelpers.GlobalScale),
+            44f * ImGuiHelpers.GlobalScale);
+
+    // The bar takes what the number box leaves.
+    private static float Room(float box, float width) =>
+        Math.Max(width - box - ImGui.GetStyle().ItemSpacing.X, 60f * ImGuiHelpers.GlobalScale);
+
+    private static bool ResetAsked() => ImGui.IsItemHovered() && ImGui.IsMouseClicked(ImGuiMouseButton.Right);
+
+    // The number beside the bar, to type one in. True once one has been taken.
+    private static bool Typed(string label, ref float value, float min, float max, string format, float width)
+    {
+        ImGui.SameLine();
+        ImGui.SetNextItemWidth(width);
+        var id = ImGui.GetID(label);
+        var typed = typing.TryGetValue(id, out var soFar) ? soFar : value;
+        if (ImGui.InputFloat(label, ref typed, 0f, 0f, Unit(format)))
+            typing[id] = typed;
+        if (ImGui.IsItemDeactivatedAfterEdit() && typing.Remove(id, out var finished))
+        {
+            value = Math.Clamp(finished, min, max);
+            return true;
+        }
+
+        if (!ImGui.IsItemActive())
+            typing.Remove(id);
+        return false;
+    }
+
+    // The bar's format as a box can use it: "%d%%" keeps its percent sign, and plain words such as "Off" are dropped.
+    private static string Unit(string format) => format.Contains("%d") ? format.Replace("%d", "%.0f")
+        : Regex.IsMatch(format, @"%(\.\d)?f") ? format : "%.0f";
+
+    // The format filled in, to measure how much room a number needs.
+    private static string Show(string format, float value) =>
+        Regex.Replace(format, @"%(?:\.(\d))?f", m => value.ToString("F" + (m.Groups[1].Success ? m.Groups[1].Value : "1")))
+            .Replace("%%", "%");
 
     /// <summary>
     /// A position: a bar across the top, a bar down the right side and four arrows between them, with the two numbers
@@ -132,7 +147,7 @@ internal static class Sliders
 
             finished |= ImGui.IsItemDeactivated();
             if (ImGui.IsItemHovered() || ImGui.IsItemActive())
-                ImGui.SetTooltip($"{value}");
+                Hint.Text($"{value}");
             var part = Math.Clamp((value - min) / (float)(max - min), 0f, 1f);
             var grab = at + (down ? new Vector2(0f, part * run) : new Vector2(part * run, 0f));
             draw.AddRect(at, at + size, pink, 2f * scale, ImDrawFlags.None, line);

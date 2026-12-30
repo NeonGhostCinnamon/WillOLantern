@@ -35,7 +35,7 @@ public sealed class Navigation
         this.config = config;
         this.clientState = clientState;
         this.data = data;
-        mover = new Mover(pluginInterface, log);
+        mover = new Mover(pluginInterface, log, () => config.WalkWithRealm);
         this.objectTable = objectTable;
         this.condition = condition;
         this.log = log;
@@ -54,6 +54,27 @@ public sealed class Navigation
     /// <summary>The route was given up because you stopped getting anywhere.</summary>
     public bool Stuck { get; private set; }
 
+    private bool held;
+
+    /// <summary>Stands still but remembers where it was going, while you're in control.</summary>
+    public void Hold()
+    {
+        held = true;
+        takingOff = null;
+        mountingUp = null;
+        climbing = null;
+        landing = null;
+        try { mover.Stop(); }
+        catch (Exception ex) { log.Warning(ex, "Holding the route failed."); }
+    }
+
+    public void Release()
+    {
+        held = false;
+        if (Destination is { } to)
+            MoveNear(to);
+    }
+
     public void ClearStuck() => Stuck = false;
 
     private bool Go(Vector3 destination)
@@ -64,6 +85,8 @@ public sealed class Navigation
         Destination = destination;
         Stuck = false;
         landing = null;
+        if (held)
+            return true;
 
         log.Information("Route to {0}: mounted={1} flying={2} flightUnlocked={3}.", destination,
             condition[ConditionFlag.Mounted], condition[ConditionFlag.InFlight], CanFly());
@@ -88,7 +111,7 @@ public sealed class Navigation
     /// </summary>
     public void Land(Vector3 destination)
     {
-        if (landing is { } already && Vector3.Distance(already, destination) <= 3f)
+        if (held || (landing is { } already && Vector3.Distance(already, destination) <= 3f))
             return;
 
         try
@@ -115,7 +138,7 @@ public sealed class Navigation
     private unsafe bool SummonMount(Vector3 destination)
     {
         var player = objectTable.LocalPlayer;
-        if (!config.UseMount || player == null || condition[ConditionFlag.Mounted] || condition[ConditionFlag.InCombat]
+        if (held || !config.UseMount || player == null || condition[ConditionFlag.Mounted] || condition[ConditionFlag.InCombat]
             || Vector3.Distance(player.Position, destination) <= config.MountDistance)
             return false;
 
@@ -162,7 +185,7 @@ public sealed class Navigation
     public unsafe void Tick()
     {
         var player = objectTable.LocalPlayer;
-        if (Destination is not { } destination || player == null)
+        if (Destination is not { } destination || player == null || held)
             return;
 
         try
@@ -373,7 +396,7 @@ public sealed class Navigation
     {
         get
         {
-            try { return mountingUp != null || takingOff != null || mover.Pathfinding() || mover.Running(); }
+            try { return (held && Destination != null) || mountingUp != null || takingOff != null || mover.Pathfinding() || mover.Running(); }
             catch (Exception) { return false; }
         }
     }
@@ -384,7 +407,8 @@ public sealed class Navigation
         try
         {
             Destination = destination;
-            mover.Move(destination, false, 0.5f);
+            if (!held)
+                mover.Move(destination, false, 0.5f);
         }
         catch (Exception ex) { log.Warning(ex, "Move failed."); }
     }
@@ -401,6 +425,7 @@ public sealed class Navigation
         try
         {
             Destination = null;
+            held = false;
             landing = null;
             takingOff = null;
             mountingUp = null;

@@ -128,6 +128,7 @@ public sealed partial class MapSidebarWindow
         ImGui.Indent();
         ImGui.TextColored(others.Contains(chosen) ? Theme.Muted : Theme.AccentText,
             others.Contains(chosen) ? "Backup item:" : "Pick a backup item:");
+        Tip("Gathered instead when your item isn't in the node.");
         ImGui.SetNextItemWidth(-1f);
         if (Chevrons.BeginCombo($"##fallback{item}", others.Contains(chosen) ? ItemName(chosen) : "No backup"))
         {
@@ -178,7 +179,8 @@ public sealed partial class MapSidebarWindow
     private void DrawGatherTooltip(List<MapEntity> group, uint item, List<uint> nodes, (bool Up, TimeSpan Left, float Gone) timer, List<Mark> marks)
     {
         using var plain = Fonts.Plain();
-        ImGui.BeginTooltip();
+        if (!Hint.Begin("tip:gathering", "Gathering item details"))
+            return;
         ImGui.TextColored(Theme.AccentText, ItemName(item));
         var job = group[0].Category == EntityCategory.Mining ? "Miner" : "Botanist";
         var level = LevelText(item).Trim();

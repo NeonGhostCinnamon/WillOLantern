@@ -44,7 +44,8 @@ public sealed class Plugin : IDalamudPlugin
         IPluginLog log,
         IChatGui chat,
         IToastGui toasts,
-        ITextureProvider textures)
+        ITextureProvider textures,
+        IGamepadState gamepad)
     {
         Textures = textures;
         ChatBrand.Data = dataManager;
@@ -58,6 +59,36 @@ public sealed class Plugin : IDalamudPlugin
         var config = saved ?? new Configuration();
         this.clientState = clientState;
         looks = config;
+        Hint.Start(config, () => pluginInterface.SavePluginConfig(config), log);
+        if (!config.LookShortened)
+        {
+            if (config.LookSeconds == 5)
+                config.LookSeconds = new Configuration().LookSeconds;
+            config.LookShortened = true;
+            pluginInterface.SavePluginConfig(config);
+        }
+
+        // The old usual wait for an untimed monster was too short; one you chose yourself is left alone.
+        if (config.RespawnSeconds == 90)
+            config.RespawnSeconds = 120;
+        // A window background saved as the old usual grey goes back to the theme's, solid: see-through, the map lightened
+        // it past the cards. A colour of your own is left alone.
+        if (config.StatusBack is { } back && Math.Abs(back.X - (43f / 255f)) < 0.002f && Math.Abs(back.Y - (43f / 255f)) < 0.002f
+            && Math.Abs(back.Z - (52f / 255f)) < 0.002f)
+            config.StatusBack = null;
+        // Every sound is off until you turn it on. Ones saved as on, from when they started that way, go off once.
+        if (!config.SoundsQuieted)
+        {
+            (config.RunSound, config.HuntAlertSound, config.HuntSSound, config.FateAlertSound, config.TellSound, config.TimedAlertSound)
+                = (false, false, null, false, false, false);
+            foreach (var timer in config.TimerOptions.Values)
+                timer.Sound = false;
+            config.SoundsQuieted = true;
+            if (saved != null)
+                pluginInterface.SavePluginConfig(config);
+            log.Information("[Settings] Sounds are now off until turned on.");
+        }
+
         navigation = new Navigation(pluginInterface, objectTable, condition, clientState, dataManager, config, log);
         Theme.Apply(config);
         config.HolidayDecorations ??= config.SeasonDecorations;
@@ -87,10 +118,16 @@ public sealed class Plugin : IDalamudPlugin
         gather = new Gather(navigation, objectTable, clientState, condition, targetManager, gameGui, dataManager, config, log);
         fish = new Fish(navigation, objectTable, clientState, condition, log);
         seen = new SeenMonsters(pluginInterface.GetPluginConfigDirectory(), objectTable, clientState, dataManager, config, log);
+        farm.Dead = seen.DeadSpots;
         sidebar = new MapSidebarWindow(objectTable, fateTable, gameGui, clientState, dataManager, navigation, farm, gather, fish, settings, commandManager, condition, config, seen, () => pluginInterface.SavePluginConfig(config), log);
         sidebar.Fates = new FateRunner(navigation, objectTable, fateTable, clientState, condition, targetManager, gameGui, combat,
             config, pluginInterface, log);
         sidebar.Timed = timedAlert;
+        sidebar.Gamepad = gamepad;
+        // Will-o-Worker hands its hunting steps to Lantern through these.
+        pluginInterface.GetIpcProvider<uint, uint, int, string>("WillOLantern.Hunt.Start").RegisterFunc(sidebar.HuntForWorker);
+        pluginInterface.GetIpcProvider<bool>("WillOLantern.Hunt.Active").RegisterFunc(() => sidebar.Hunting);
+        pluginInterface.GetIpcProvider<uint, object>("WillOLantern.Hunt.Stop").RegisterAction(id => sidebar.StopHuntForWorker(id));
         extras = new Extras(pluginInterface, config, chat, objectTable, condition, dataManager, log);
         extras.Check = () => SetupCheck.Run(config, navigation, farm, gather);
         extras.StopRuns = sidebar.StopAll;
@@ -98,8 +135,10 @@ public sealed class Plugin : IDalamudPlugin
         sidebar.Patrol = new Patrol(navigation, objectTable, dataManager, clientState, log);
         settings.Extras = extras;
         settings.Alarms = () => sidebar.DrawAlarms();
+        settings.TimerWarnings = () => sidebar.DrawTimerWarnings();
         settings.SkyCardOptions = () => sidebar.DrawSkyCardOptions();
-        settings.PanelShows = () => sidebar.DrawPanelShows();
+        settings.PanelShows = () => sidebar.DrawPanelShows(settings.Check);
+        sidebar.RingLooks = settings.RingMenu;
         settings.CheckFashion = () => sidebar.CheckFashionNow();
         settings.Seen = seen;
         settings.FoodName = id => dataManager.GetExcelSheet<Lumina.Excel.Sheets.Item>().GetRowOrDefault(id)?.Name.ExtractText() ?? "No such item";
@@ -134,6 +173,7 @@ public sealed class Plugin : IDalamudPlugin
         {
             case "stop":
                 log.Information("[Command] Stop everything.");
+                sidebar.ClearJobs();
                 sidebar.StopAll();
                 break;
             case "pause":
@@ -178,24 +218,34 @@ public sealed class Plugin : IDalamudPlugin
             watch.Restart();
         }
 
+        Hint.FrameStart();
         seen.Tick();
         huntAlert.Tick();
         timedAlert.Tick();
         updates.Tick();
+        sidebar.YieldTick();
         navigation.Tick();
         Took("watchers");
         // What Lantern draws is in the font you picked; menus switch back, and settings are drawn after.
         var font = Fonts.Push(looks.Font);
         sidebar.Tick();
-        farm.Tick();
-        gather.Tick();
-        fish.Tick();
+        sidebar.FollowTicks();
+        if (!sidebar.Yielding)
+        {
+            farm.Tick();
+            gather.Tick();
+            fish.Tick();
+        }
+
         Took("ticks");
         sidebar.Timing = watch == null ? null : Took;
+        sidebar.Drawing = true;
         sidebar.Draw();
+        sidebar.Drawing = false;
         sidebar.Timing = null;
         sidebar.DrawFreePet();
         Took("rest");
+        sidebar.DrawJobOffer();
         font?.Dispose();
         settings.Draw();
         if (clientState.IsLoggedIn)
@@ -203,6 +253,7 @@ public sealed class Plugin : IDalamudPlugin
             welcome.Draw();
             sidebar.DrawFashionWindow();
         }
+        Hint.Draw();
         Took("settings and welcome");
         if (watch != null)
             log.Information("[Perf] First frame:{0}", parts);
@@ -223,12 +274,16 @@ public sealed class Plugin : IDalamudPlugin
         pluginInterface.UiBuilder.Draw -= Draw;
         clientState.CfPop -= OnQueuePop;
         Fonts.Clear();
+        pluginInterface.GetIpcProvider<uint, uint, int, string>("WillOLantern.Hunt.Start").UnregisterFunc();
+        pluginInterface.GetIpcProvider<bool>("WillOLantern.Hunt.Active").UnregisterFunc();
+        pluginInterface.GetIpcProvider<uint, object>("WillOLantern.Hunt.Stop").UnregisterAction();
         farm.Stop();
         gather.Stop();
         fish.Stop();
         settings.Dispose();
         sidebar.Dispose();
         extras.Dispose();
+        MapSidebarWindow.DisposeParcelIcons();
         combat.Dispose();
         seen.Save();
         // "Move to" and attuning would otherwise walk on with nothing watching them.

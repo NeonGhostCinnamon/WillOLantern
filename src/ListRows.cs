@@ -48,7 +48,8 @@ public sealed partial class MapSidebarWindow
                 ReadQuests();
                 return quests.Count > 0;
             case "players":
-                return objectTable.LocalPlayer != null;
+                // They have a search box of their own, so they stay out of the way of this one.
+                return searchText.Trim().Length < 2 && objectTable.LocalPlayer != null;
             case "sight":
                 ReadSights();
                 return sights.Count > 0;
@@ -61,8 +62,9 @@ public sealed partial class MapSidebarWindow
         }
     }
 
-    private static void GroupHeading(string name)
+    private void GroupHeading(string name)
     {
+        CloseBox();
         var scale = ImGuiHelpers.GlobalScale;
         ImGui.Dummy(new Vector2(0f, 3f * scale));
         using (Fonts.Push(Fonts.Nunito, 115))
@@ -72,11 +74,11 @@ public sealed partial class MapSidebarWindow
             ImGui.GetColorU32(Theme.Muted with { W = 0.35f }), scale);
     }
 
-    private static FontAwesomeIcon RowIcon(string? section, EntityCategory[] categories) => section switch
+    internal static FontAwesomeIcon RowIcon(string? section, EntityCategory[] categories) => section switch
     {
         "npc" => FontAwesomeIcon.Users,
         "quest" => FontAwesomeIcon.Scroll,
-        "monster" => FontAwesomeIcon.Paw,
+        "monster" => FontAwesomeIcon.KiwiBird,
         "hunt" => FontAwesomeIcon.Crosshairs,
         "fate" => FontAwesomeIcon.Star,
         "gathering" => FontAwesomeIcon.Leaf,
@@ -90,6 +92,8 @@ public sealed partial class MapSidebarWindow
         "log" => FontAwesomeIcon.Book,
         "zones" => FontAwesomeIcon.MapMarkedAlt,
         "fashion" => FontAwesomeIcon.Tshirt,
+        "treasure" => FontAwesomeIcon.Map,
+        "deliveries" => FontAwesomeIcon.BoxOpen,
         "timers" => FontAwesomeIcon.Clock,
         "societies" => FontAwesomeIcon.Handshake,
         "relic" => FontAwesomeIcon.Khanda,
@@ -156,6 +160,10 @@ public sealed partial class MapSidebarWindow
                 return $"{count} hunt bills still to do\n  Daily: {daily.Done} of {daily.Total} done\n  Weekly: {weekly.Done} of {weekly.Total} done";
             case "societies":
                 return $"{count} allied society quest allowances left today";
+            case "treasure":
+                return "Available today";
+            case "deliveries":
+                return $"{count} custom deliveries left this week";
             case "timers":
                 return $"{count} timers and countdowns on your list";
             case "players":
@@ -179,7 +187,7 @@ public sealed partial class MapSidebarWindow
     // Set for the one row whose count should pulse gold.
     private static bool flashCount;
 
-    private static void DressRow(FontAwesomeIcon icon, string count, bool lit = false)
+    private static void DressRow(FontAwesomeIcon icon, string count, bool lit = false, string? own = null)
     {
         var min = ImGui.GetItemRectMin();
         var max = ImGui.GetItemRectMax();
@@ -189,20 +197,7 @@ public sealed partial class MapSidebarWindow
         var mark = count == "0" ? Theme.Muted : Theme.AccentText;
         // Just after the chevron; the name's own start is a little further on, which the spaces allow for.
         var x = min.X + ImGui.GetFontSize() + ImGui.GetStyle().FramePadding.X;
-        // Crystals & Currents gets the ringed crystal the map uses, rather than a symbol from the icon font.
-        if (icon == FontAwesomeIcon.Gem)
-        {
-            Icons.RowCrystal(draw, new Vector2(x + (line / 2f), (min.Y + max.Y) / 2f), line * 0.6f,
-                ImGui.GetColorU32(mark));
-        }
-        else
-        {
-            using (Plugin.PluginInterface.UiBuilder.IconFontHandle.Push())
-            {
-                var size = ImGui.CalcTextSize(icon.ToIconString());
-                draw.AddText(new Vector2(x, (min.Y + max.Y - size.Y) / 2f), ImGui.GetColorU32(mark), icon.ToIconString());
-            }
-        }
+        Icons.SectionIcon(draw, new Vector2(x + (line / 2f), (min.Y + max.Y) / 2f), line, own, icon, ImGui.GetColorU32(mark));
 
         if (count.Length == 0)
             return;

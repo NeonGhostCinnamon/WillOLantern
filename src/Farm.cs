@@ -67,6 +67,15 @@ public sealed class Farm
         this.config = config;
     }
 
+    /// <summary>Which of these spots had their monster killed lately, and the wait left on each.</summary>
+    public Func<IReadOnlyList<MapEntity>, Dictionary<MapEntity, (TimeSpan Left, TimeSpan Total)>>? Dead { get; set; }
+
+    // When each dead spot seen so far is due back.
+    private readonly Dictionary<MapEntity, DateTime> due = new();
+
+    // Roughly how fast you get about, to weigh a walk against a wait.
+    private const float YalmsASecond = 12f;
+
     /// <summary>Where a monster comes in your order; lower goes first.</summary>
     public Func<string, int> Rank { get; set; } = _ => 0;
 
@@ -107,6 +116,9 @@ public sealed class Farm
 
     /// <summary>Stop at this many; 0 is no limit.</summary>
     public int Goal { get; set; }
+
+    /// <summary>Whether a number was set for any monster in this hunt.</summary>
+    public bool HasLimits => limits.Count > 0;
 
     /// <summary>The item the goal counts in your bags; 0 counts kills.</summary>
     public uint GoalItem { get; set; }
@@ -159,6 +171,36 @@ public sealed class Farm
         Refresh();
     }
 
+    /// <summary>Takes one monster out of the running farm; the farm ends when that was the last.</summary>
+    public void Drop(string name)
+    {
+        if (Name == null || !points.Any(p => p.Name.Equals(name, StringComparison.OrdinalIgnoreCase)))
+            return;
+
+        log.Information("[Farm] {0} was unticked; no longer hunting it.", name);
+        var rest = points.Where(p => !p.Name.Equals(name, StringComparison.OrdinalIgnoreCase)).ToList();
+        if (rest.Count == 0)
+        {
+            Stop();
+            return;
+        }
+
+        points = rest;
+        limits.Remove(name);
+        killed.Remove(name);
+        drops.Remove(name);
+        names = rest.Select(p => p.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        Name = names.Count == 1 ? rest[0].Name : $"{names.Count} monsters";
+        // The camps are worked out again, and whatever was being walked to is let go.
+        camps = new();
+        camp = -1;
+        looking = null;
+        target = null;
+        engaged = 0;
+        navigation.Stop();
+        Refresh();
+    }
+
     // Drops the monsters that have had their number from the hunt, and brings back any that are wanted again.
     private void Refresh()
     {
@@ -196,6 +238,7 @@ public sealed class Farm
     public string Start(IReadOnlyList<MapEntity> group)
     {
         // FATE spawns are left out: those monsters only belong to their FATE.
+        due.Clear();
         points = group.Where(e => e.HasPosition && !e.Unusual).ToList();
         if (points.Count == 0)
             return group.Any(e => e.Unusual) ? "That one only appears in FATEs, so there is nothing to farm." : "No spawn positions to farm.";
@@ -525,25 +568,46 @@ public sealed class Farm
         navigation.MoveTo(new[] { spot });
     }
 
-    // The next camp round the loop that wasn't checked lately, unless another one is much nearer.
+    // The camp where one is soonest to be had: the walk there, plus whatever wait is left when you arrive. A spot
+    // whose monster you haven't killed and haven't looked at lately counts as up.
     private int NextCamp(DateTime now, Func<MapEntity, float> away)
     {
-        bool Due(int i) => !checkedAt.TryGetValue(i, out var at) || now - at >= Respawn;
-        float Distance(int i) => camps[i].Min(away);
+        var dead = new Dictionary<MapEntity, (TimeSpan Left, TimeSpan Total)>();
+        if (Dead != null)
+        {
+            foreach (var kind in points.GroupBy(p => p.Name, StringComparer.OrdinalIgnoreCase))
+            foreach (var (spot, wait) in Dead(kind.ToList()))
+            {
+                dead[spot] = wait;
+                if (wait.Total > TimeSpan.Zero)
+                    due[spot] = now + wait.Left;
+            }
+        }
+
+        double Ready(int i) => camps[i].Where(p => names.Contains(p.Name)).Min(p =>
+        {
+            // Zero all round is a rank mark with its window still hours off.
+            if (dead.TryGetValue(p, out var wait))
+                return wait.Total > TimeSpan.Zero ? wait.Left.TotalSeconds : 3600d;
+            // Back since it was last looked at, so it is there to find.
+            if (!checkedAt.TryGetValue(i, out var looked) || (due.TryGetValue(p, out var back) && back > looked))
+                return 0d;
+            return Math.Max((Respawn - (now - looked)).TotalSeconds, 0d);
+        });
+
+        double Cost(int i) => Math.Max(camps[i].Min(away) / YalmsASecond, Ready(i));
 
         var round = Enumerable.Range(1, camps.Count).Select(step => (camp + step) % camps.Count).ToList();
-        var due = round.Where(Due).ToList();
-        // All checked lately: carry on round the loop.
-        if (due.Count == 0)
-            return round[0];
-
-        // Only the camps of whichever comes first in your order; the rest wait until those have been checked.
+        // Your order comes first: a later monster's camp only when none of an earlier one's is nearly ready.
         int First(int i) => camps[i].Min(p => Rank(p.Name));
-        var best = due.Min(First);
-        due = due.Where(i => First(i) == best).ToList();
+        var soon = round.Where(i => Ready(i) <= 30d).ToList();
+        if (soon.Count > 0)
+        {
+            var best = soon.Min(First);
+            round = soon.Where(i => First(i) == best).ToList();
+        }
 
-        var nearest = due.MinBy(Distance);
-        return Distance(nearest) < Distance(due[0]) / 2 ? nearest : due[0];
+        return round.MinBy(Cost);
     }
 
     // Groups the spawn spots into camps, ordered by walking from each to the closest one not yet listed.

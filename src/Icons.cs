@@ -41,7 +41,7 @@ public static class Icons
     {
         EntityCategory.Repair => Symbol(FontAwesomeIcon.Hammer),
         EntityCategory.Npc or EntityCategory.Vendor or EntityCategory.CardPlayer => Symbol(FontAwesomeIcon.MapMarkerAlt),
-        EntityCategory.Monster => Symbol(FontAwesomeIcon.Skull),
+        EntityCategory.Monster => Symbol(FontAwesomeIcon.KiwiBird),
         EntityCategory.HuntMark => rank.Length > 0 ? $"text:{rank}" : Symbol(FontAwesomeIcon.Skull),
         EntityCategory.Fate => "text:F",
         EntityCategory.AetherCurrent => Symbol(FontAwesomeIcon.Hurricane),
@@ -89,6 +89,26 @@ public static class Icons
 
     /// <summary>Whether something other than a dot is drawn for it.</summary>
     public static bool IsPicture(string icon) => icon.Length > 0 && icon != "dot";
+
+    /// <summary>A list's icon: the one you chose, or else its usual symbol.</summary>
+    public static void SectionIcon(ImDrawListPtr list, Vector2 at, float line, string? own, FontAwesomeIcon usual, uint tint)
+    {
+        if (own != null && Draw(list, at, line * 0.55f, own, tint, 0, 0f))
+            return;
+
+        // Crystals & Currents gets the ringed crystal the map uses, rather than a symbol from the icon font.
+        if (usual == FontAwesomeIcon.Gem)
+        {
+            RowCrystal(list, at, line * 0.6f, tint);
+            return;
+        }
+
+        using (Plugin.PluginInterface.UiBuilder.IconFontHandle.Push())
+        {
+            var text = usual.ToIconString();
+            list.AddText(at - (ImGui.CalcTextSize(text) / 2f), tint, text);
+        }
+    }
 
     /// <summary>Draws the icon centred on a spot. False when there is none to draw, so a dot is drawn instead.</summary>
     public static bool Draw(ImDrawListPtr drawList, Vector2 at, float half, string icon, uint tint, uint edge, float border)
@@ -198,7 +218,7 @@ public static class Icons
     {
         FontAwesomeIcon.Star, FontAwesomeIcon.Heart, FontAwesomeIcon.Circle, FontAwesomeIcon.Square, FontAwesomeIcon.Gem,
         FontAwesomeIcon.Crown, FontAwesomeIcon.Flag, FontAwesomeIcon.MapMarkerAlt, FontAwesomeIcon.Crosshairs, FontAwesomeIcon.Bullseye,
-        FontAwesomeIcon.Skull, FontAwesomeIcon.SkullCrossbones, FontAwesomeIcon.Paw, FontAwesomeIcon.Dragon, FontAwesomeIcon.Spider,
+        FontAwesomeIcon.KiwiBird, FontAwesomeIcon.Skull, FontAwesomeIcon.SkullCrossbones, FontAwesomeIcon.Paw, FontAwesomeIcon.Dragon, FontAwesomeIcon.Spider,
         FontAwesomeIcon.Bug, FontAwesomeIcon.Ghost, FontAwesomeIcon.Cat, FontAwesomeIcon.Dog, FontAwesomeIcon.Horse,
         FontAwesomeIcon.Crow, FontAwesomeIcon.Frog, FontAwesomeIcon.Fish, FontAwesomeIcon.Feather, FontAwesomeIcon.Bone,
         FontAwesomeIcon.Leaf, FontAwesomeIcon.Tree, FontAwesomeIcon.Seedling, FontAwesomeIcon.Mountain, FontAwesomeIcon.Fire,
@@ -355,7 +375,7 @@ public static class Icons
             if (clicked)
                 chosen = $"fa:{(int)icon}";
             if (ImGui.IsItemHovered())
-                ImGui.SetTooltip(icon.ToString());
+                Hint.Text(icon.ToString());
             Wrap(size.X);
         }
 
@@ -462,7 +482,7 @@ public static class Icons
         ImGui.Image(handle, size);
         var clicked = ImGui.IsItemClicked();
         if (ImGui.IsItemHovered())
-            ImGui.SetTooltip(tooltip);
+            Hint.Text(tooltip);
         return clicked ? icon : null;
     }
 }

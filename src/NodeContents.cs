@@ -71,6 +71,17 @@ public static class NodeContents
             }
         }
 
+        // Treasure maps turn up by chance too, at areas the game doesn't list them under.
+        foreach (var (map, nodes) in TreasureMaps.All)
+        {
+            var row = gathering.FirstOrDefault(g => g.Item.RowId == map).RowId;
+            if (row == 0)
+                continue;
+
+            found.AddRange(nodes.Select(node => (node, row)));
+            chanceItems.Add(map);
+        }
+
         hiddenByBase = found.Distinct().ToLookup(f => f.Base, f => f.Row);
     }
 }

@@ -124,11 +124,13 @@ public sealed partial class MapSidebarWindow
         var room = Vector2.Max(over - PetSize(), Vector2.Zero);
         var now = Vector2.Clamp((config.CardMeOnMap ? config.CardMeMapSpot : config.CardMeSpot) * over, Vector2.Zero, room) / scale;
         var (x, y) = ((int)MathF.Round(now.X), (int)MathF.Round(now.Y));
+        Looks.Section("Position", "move it with the arrows or bars", "dot", true);
         // Shift makes the arrows step by 10.
         if (Sliders.Pad("petmove", ref x, ref y, 0, (int)(room.X / scale), 0, (int)(room.Y / scale), ImGui.GetIO().KeyShift ? 10 : 1, out var done))
             PetPut(new Vector2(x, y) * scale, over);
         if (done)
             saveConfig();
+        Looks.End();
     }
 
     // A big dot on its middle, while the mouse is on it, you're dragging it or its options are open.
@@ -202,6 +204,7 @@ public sealed partial class MapSidebarWindow
             {
                 using var plain = Fonts.Plain();
                 ImGui.TextColored(Theme.AccentText, "Your pixel self");
+                SelfPreview();
                 DrawSelfOptions();
                 if (ImGui.Selectable("Hide it##selfpet"))
                 {
@@ -209,7 +212,10 @@ public sealed partial class MapSidebarWindow
                     saveConfig();
                 }
 
+                if (MenuFoot("Puts your pixel self's choices back as they started"))
+                    UsualSelf();
                 plain?.Dispose();
+                Hint.MenuRow();
                 ImGui.EndPopup();
             }
         }
@@ -272,6 +278,10 @@ public sealed partial class MapSidebarWindow
     // How far over it is, a quarter turn when flat: down quickly, a moment there, and up again.
     private float SelfTipped(double time)
     {
+        // Flat on its back for as long as you are.
+        if (selfDead)
+            return MathF.PI / 2f;
+
         var into = time - selfFallAt;
         if (into < 0 || into >= FallTime)
             return 0f;
@@ -288,9 +298,14 @@ public sealed partial class MapSidebarWindow
         // Out whenever yours is, and for as long as Lantern is hunting, gathering or fishing for you, the way there too.
         selfArmed = player.StatusFlags.HasFlag(Dalamud.Game.ClientState.Objects.Enums.StatusFlags.WeaponOut)
             || farm.Name != null || gather.Active || fish.Active || Fates.Active;
+        WatchMore(player);
+        WatchCards();
+        WatchFate();
+        WatchFight(player);
+        WatchFishing();
         var time = ImGui.GetTime();
         var into = time - selfTrickAt;
-        var playing = into < TrickTime && !still;
+        var playing = into < TrickTime && !still && !selfDead;
         // Asleep while you're away, and sitting or dozing when you are.
         SelfDoing? lazing = SelfAway() ? SelfDoing.Sleep : SelfResting(player);
         var work = still || playing || lazing != null ? SelfWork.None : WorkNow();
@@ -300,7 +315,8 @@ public sealed partial class MapSidebarWindow
                 ? SelfShuffle(time, Math.Clamp(room, 0f, 5f * pixel))
             : work == SelfWork.None ? SelfNow(time, wet, config.CardMeWalk && !still && SelfTravelling())
             // Going over to the rock or monster takes a few steps.
-            : WorkPose(Math.Clamp(room - (10f * pixel), 0f, SelfWide * pixel), pixel * 12f);
+            // A FATE needs room for the desk as well.
+            : WorkPose(Math.Clamp(room - ((work is SelfWork.Cards or SelfWork.Fate ? 18f : 10f) * pixel), 0f, SelfWide * pixel), pixel * 12f);
         // Sat down in game it sits too, facing you or at three quarters, picked as it sits.
         var sat = lazing == SelfDoing.Sit;
         if (sat && !selfSitting)
@@ -319,24 +335,62 @@ public sealed partial class MapSidebarWindow
                 : new SelfPose(SelfDoing.Stand, time, 0f, false, false, false, SelfWork.None, SelfView.Usual, true);
         }
 
+        if ((work == SelfWork.Fight && SelfWinning || work == SelfWork.Fish && SelfLanded
+                || work == SelfWork.Cards && SelfMatchOver && selfMatchWon || work == SelfWork.Fate && SelfFateOver && selfFateWon || work == SelfWork.Craft && SelfMade
+                || SelfLevelled && work == SelfWork.None) && !pose.Walking)
+            pose = pose with { Doing = SelfDoing.Cheer };
+
         var shown = at + new Vector2(pose.Offset, 0f);
         // Two hops for joy, or one big one.
         var hop = !playing || flying ? 0f
             : selfTrick == SelfTrick.Heart && into < 0.6 ? MathF.Sin((float)(into / 0.6) * MathF.PI) * 4f
             : selfTrick == SelfTrick.Cheer && into < 0.8 ? MathF.Abs(MathF.Sin((float)(into / 0.4) * MathF.PI)) * 2f
             : 0f;
+        var fighting = pose.Work == SelfWork.Fight;
+        if (fighting && SelfWinning)
+            hop = MathF.Abs(MathF.Sin((float)(time - selfWonAt) * 6f)) * 3f;
+        if (pose.Work == SelfWork.Cards && SelfMatchOver && selfMatchWon)
+            hop = MathF.Abs(MathF.Sin((float)(time - selfMatchOverAt) * 6f)) * 3f;
+        if (pose.Work == SelfWork.Fate && SelfFateOver && selfFateWon)
+            hop = MathF.Abs(MathF.Sin((float)(time - selfFateOverAt) * 6f)) * 3f;
         var feet = shown - new Vector2(0f, MathF.Round(hop * pixel));
-        DrawSelfProp(draw, shown, pixel, pose, alpha);
+        // Knocked back as the creature's blow lands.
+        if (fighting && !selfDead && !SelfWinning && SelfHurt(pose.Into))
+            feet.X += 2f * pixel;
+        // A creature stands in front of you; rocks, trees and water behind.
+        if (!fighting && pose.Work != SelfWork.Cards)
+            DrawSelfProp(draw, shown, pixel, pose, alpha);
         if (flying)
         {
             var lift = MathF.Round((5f + (MathF.Sin((float)time * 2.2f) * 1.5f)) * pixel);
-            DrawSelf(draw, feet - new Vector2(0f, lift), pixel, pose, wet, alpha);
+            var up = feet - new Vector2(0f, lift);
+            DrawParcel(draw, up, pixel, pose, alpha, strap: false);
+            DrawSelf(draw, up, pixel, pose, wet, alpha);
+            DrawParcel(draw, up, pixel, pose, alpha, strap: true);
             DrawFlyingStars(draw, shown - new Vector2(0f, lift), pixel, time, alpha);
         }
         else
         {
+            DrawParcel(draw, feet, pixel, pose, alpha, strap: false);
             DrawSelf(draw, feet, pixel, pose, wet, alpha);
+            DrawParcel(draw, feet, pixel, pose, alpha, strap: true);
         }
+
+        if (fighting)
+            DrawSelfProp(draw, shown, pixel, pose, alpha);
+        if (pose.Work == SelfWork.Cards && !pose.Walking)
+            DrawCardDesk(draw, shown, pixel, pose, alpha);
+        if (pose.Work == SelfWork.Fate && !pose.Walking)
+            DrawFateBanner(draw, shown, pixel, pose, alpha);
+        if (pose.Work == SelfWork.Craft)
+            DrawMade(draw, shown, pixel, alpha);
+        if (pose.Work == SelfWork.None && !flying && !selfDead)
+            DrawBoxes(draw, shown, pixel, alpha);
+        DrawLevelUp(draw, shown, pixel, alpha);
+        if (pose.Work == SelfWork.Fish)
+            DrawCatch(draw, shown, pixel, alpha);
+        if (!pose.Walking)
+            DrawSelfWord(draw, shown, pixel, alpha, pose.Work);
 
         if (playing)
             DrawTrickExtras(draw, shown, pixel, into, alpha);

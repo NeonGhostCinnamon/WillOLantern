@@ -10,7 +10,7 @@ namespace MapSidebar;
 // The little card under the title: a sun by day and a moon by night, the Eorzea time and weather, and where you are.
 public sealed partial class MapSidebarWindow
 {
-    private unsafe void DrawWhereAndWhen()
+    private unsafe void DrawWhereAndWhen(bool sample = false)
     {
         if (!config.SkyCard || objectTable.LocalPlayer is not { } player)
             return;
@@ -32,7 +32,8 @@ public sealed partial class MapSidebarWindow
         var pad = 8f * scale;
         var template = Math.Clamp(config.CardTemplate, 0, SkyTemplates.Count - 1);
         var tall = template == SkyTemplates.Own ? Math.Clamp(config.CardHeight, 2f, 8f) : SkyTemplates.Lines(template, config.CardSunMoon);
-        var width = ImGui.GetContentRegionAvail().X;
+        // The preview in a menu is the size the card really is.
+        var width = sample ? Math.Min(cardSize.X > 0f ? cardSize.X : 230f * scale, 310f * scale) : ImGui.GetContentRegionAvail().X;
         var where = $"X {spot.X:0.0}   Y {spot.Y:0.0}";
         var stacked = template == SkyTemplates.Path && !config.CardSunMoon;
         // A travelling sun needs the words round the edges; your own card can have one too.
@@ -119,7 +120,7 @@ public sealed partial class MapSidebarWindow
         var place = config.StripPlace == StripNowhere && config.StripPinned ? StripUnder : config.StripPlace;
         var rows_ = place is StripUnder or StripAbove ? StripRows() : new();
         var stripPercent = (int)(config.CardTextPercent * Math.Clamp(config.StripSize, 60, 180) / 100f);
-        var stripFont = config.CardFont == 0 ? Fonts.Nunito : config.CardFont;
+        var stripFont = config.Look("sky.strip").Font is var sf && sf != 0 ? sf : config.CardFont == 0 ? Fonts.Nunito : config.CardFont;
         var stripLine = line;
         using (Fonts.Push(stripFont, stripPercent))
             stripLine = line * (config.StripSize / 100f);
@@ -135,11 +136,15 @@ public sealed partial class MapSidebarWindow
         var max = min + size;
         var wholeMin = rows_.Count > 0 && place == StripAbove ? min - new Vector2(0f, stripHigh) : min;
         var wholeMax = rows_.Count > 0 && place == StripUnder ? max + new Vector2(0f, stripHigh) : max;
-        ImGui.InvisibleButton("##skycard", size);
-        var hovered = ImGui.IsItemHovered();
-        var held = ImGui.IsItemActive();
-        var pressed = ImGui.IsItemActivated();
-        DrawSkyCardMenu();
+        if (sample)
+            ImGui.Dummy(size);
+        else
+            ImGui.InvisibleButton("##skycard", size);
+        var hovered = !sample && ImGui.IsItemHovered();
+        var held = !sample && ImGui.IsItemActive();
+        var pressed = !sample && ImGui.IsItemActivated();
+        if (!sample)
+            DrawSkyCardMenu();
 
         var alpha = ImGui.GetStyle().Alpha;
         uint Of(Vector4 colour) => ImGui.GetColorU32(colour with { W = colour.W * alpha });
@@ -178,9 +183,10 @@ public sealed partial class MapSidebarWindow
         draw.AddRectFilled(wholeMin, wholeMax, back, round);
 
         // Text with its own outline when that's on: the same letters in the outline colour, nudged all round.
-        void Words(Vector2 at, uint colour, string text, Vector4? edge = null, float? edgeWidth = null)
+        void Words(Vector2 at, uint colour, string text, Vector4? edge = null, float? edgeWidth = null, string part = "sky")
         {
             var stroke = edgeWidth ?? config.CardTextEdgeWidth;
+            var thickness = config.Look(part).Weight ?? config.CardTextWeight;
             // A see-through patch of the card's colour under each line, so clouds, rain and snow don't run through the words.
             var patch = (back & 0x00FFFFFFu) | ((uint)(170 * alpha) << 24);
             var room = new Vector2(4f, 0f) * scale;
@@ -206,7 +212,7 @@ public sealed partial class MapSidebarWindow
 
             draw.AddText(at, colour, text);
             // Heavier letters: the same ones again, shifted a little along.
-            for (var extra = 0.5f; extra <= config.CardTextWeight + 0.01f; extra += 0.5f)
+            for (var extra = 0.5f; extra <= thickness + 0.01f; extra += 0.5f)
                 draw.AddText(at + new Vector2(extra * scale, 0f), colour, text);
         }
 
@@ -240,7 +246,7 @@ public sealed partial class MapSidebarWindow
             var (home, size_) = SkyTemplates.Sun(template, sky);
             var shift = Inside(home + Moved("sun") - new Vector2(size_), new Vector2(size_ * 2f)) + new Vector2(size_) - home;
             SkyTemplates.Draw(template, sky, shift, config.CardSunMoon);
-            if (strength >= 0.5f || radius <= 0f)
+            if (!sample && (strength >= 0.5f || radius <= 0f))
                 partSpots["sun"] = (home - new Vector2(size_), home + shift - new Vector2(size_), new Vector2(size_ * 2f));
             // Clicks and hovers go to whichever of the two shows more.
             if (strength >= 0.5f || radius <= 0f)
@@ -273,6 +279,11 @@ public sealed partial class MapSidebarWindow
             }
         }
 
+        // A row that's nearly due flashes or shines behind its words.
+        var warnSize = new Vector2(width - pad, stripLine);
+        for (var i = 0; i < rows_.Count; i++)
+            WarnRowUnder(i, stripAt + new Vector2(pad / 2f, (pad / 2f) + (i * stripLine)), warnSize);
+
         // Two layers from here, so your pixel self can be put behind the writing: the sky so far, then the rest.
         draw.ChannelsSplit(2);
         draw.ChannelsSetCurrent(1);
@@ -284,14 +295,39 @@ public sealed partial class MapSidebarWindow
                 foreach (var (name, value) in rows_)
                 {
                     var wide = ImGui.CalcTextSize(value).X;
-                    Words(at, config.StripNameColour is { } named ? Of(named) : soft, Fit(name, width - (pad * 3f) - wide));
-                    Words(new Vector2(stripAt.X + width - pad - wide, at.Y), config.StripValueColour is { } timed ? Of(timed) : ink, value);
+                    var strip = config.Look("sky.strip");
+                    var row_ = (int)MathF.Round((at.Y - stripAt.Y - (pad / 2f)) / stripLine);
+                    var first = draw.VtxBuffer.Size;
+                    Words(at, config.StripNameColour is { } named ? Of(named) : soft, Fit(name, width - (pad * 3f) - wide), strip.Stroke, strip.StrokeWidth, "sky.strip");
+                    WarnRowWords(row_, first, config.StripNameColour is { } nameInk ? Of(nameInk) : soft);
+                    first = draw.VtxBuffer.Size;
+                    Words(new Vector2(stripAt.X + width - pad - wide, at.Y), config.StripValueColour is { } timed ? Of(timed) : ink, value, strip.Stroke, strip.StrokeWidth, "sky.strip");
+                    WarnRowWords(row_, first, config.StripValueColour is { } valueInk ? Of(valueInk) : ink);
                     at.Y += stripLine;
                 }
             }
+
+            for (var i = 0; i < rows_.Count; i++)
+            {
+                var from = stripAt + new Vector2(pad / 2f, (pad / 2f) + (i * stripLine));
+                WarnRowOver(i, from, warnSize);
+                var valueWide = 0f;
+                using (Fonts.Push(stripFont, stripPercent))
+                    valueWide = ImGui.CalcTextSize(rows_[i].Value).X;
+                WarnRowBell(i, new Vector2(stripAt.X + width - pad - valueWide - (pad / 2f), from.Y), alpha);
+            }
         }
         if (config.CardBorder)
+        {
             draw.AddRect(wholeMin, wholeMax, Of(config.CardEdge ?? Theme.Pink), round, ImDrawFlags.None, config.CardEdgeWidth * scale);
+            var framed = config.Look("skyborder");
+            if (framed.StrokeWidth is > 0f)
+            {
+                var wide = framed.StrokeWidth.Value * scale;
+                var in_ = new Vector2(((config.CardEdgeWidth * scale) + wide) / 2f);
+                draw.AddRect(wholeMin + in_, wholeMax - in_, Of(framed.Stroke ?? WarmStroke), round, ImDrawFlags.None, wide);
+            }
+        }
 
         // One clock or several side by side; more than one are always named, and shrink to stay on the line.
         var picked = ClocksShown();
@@ -306,7 +342,8 @@ public sealed partial class MapSidebarWindow
         // The big-time card writes the time twice as large.
         var cardFont = config.CardFont == 0 ? Fonts.Nunito : config.CardFont;
         var fit = 1f;
-        IDisposable? Large() => Math.Abs((timeScale * fit) - 1f) > 0.01f ? Fonts.Push(cardFont, (int)(config.CardTextPercent * timeScale * fit)) : null;
+        int Face(string part) => config.Look(part).Font is var chosen && chosen != 0 ? chosen : cardFont;
+        IDisposable? Large() => Math.Abs((timeScale * fit) - 1f) > 0.01f || Face("sky.time") != cardFont ? Fonts.Push(Face("sky.time"), (int)(config.CardTextPercent * timeScale * fit)) : null;
         Vector2 timeSize;
         using (Large())
             timeSize = ImGui.CalcTextSize(timeText);
@@ -337,7 +374,7 @@ public sealed partial class MapSidebarWindow
         var bottom = max.Y - pad - row;
         var column = min.X + indent;
         var room = max.X - pad - column;
-        IDisposable? Coords() => Math.Abs(whereScale - 1f) > 0.01f ? Fonts.Push(cardFont, (int)(config.CardTextPercent * whereScale)) : null;
+        IDisposable? Coords() => Math.Abs(whereScale - 1f) > 0.01f || Face("sky.coords") != cardFont ? Fonts.Push(Face("sky.coords"), (int)(config.CardTextPercent * whereScale)) : null;
         Vector2 whereSize;
         using (Coords())
             whereSize = ImGui.CalcTextSize(where);
@@ -349,7 +386,7 @@ public sealed partial class MapSidebarWindow
         }
 
         var whereWide = whereSize.X;
-        IDisposable? Small() => Math.Abs((zoneShrink * zoneScale) - 1f) > 0.01f ? Fonts.Push(cardFont, (int)(config.CardTextPercent * zoneShrink * zoneScale)) : null;
+        IDisposable? Small() => Math.Abs((zoneShrink * zoneScale) - 1f) > 0.01f || Face("sky.zone") != cardFont ? Fonts.Push(Face("sky.zone"), (int)(config.CardTextPercent * zoneShrink * zoneScale)) : null;
         Vector2 zoneSize;
         using (Small())
             zoneSize = ImGui.CalcTextSize(zoneText);
@@ -420,18 +457,18 @@ public sealed partial class MapSidebarWindow
         if (config.CardTime)
         {
             using var large = Large();
-            Words(timeAt, config.CardTimeColour is { } tinted ? Of(tinted) : ink, timeText, config.CardTimeEdge, config.CardTimeEdgeWidth);
+            Words(timeAt, config.CardTimeColour is { } tinted ? Of(tinted) : ink, timeText, config.CardTimeEdge, config.CardTimeEdgeWidth, "sky.time");
         }
 
         if (config.CardZone)
         {
             using var small = Small();
-            Words(zoneAt, config.CardZoneColour is { } dyed ? Of(dyed) : soft, zoneText, config.CardZoneEdge, config.CardZoneEdgeWidth);
+            Words(zoneAt, config.CardZoneColour is { } dyed ? Of(dyed) : soft, zoneText, config.CardZoneEdge, config.CardZoneEdgeWidth, "sky.zone");
         }
         if (config.CardCoords)
         {
             using var coords = Coords();
-            Words(whereAt, config.CardCoordsColour is { } placed ? Of(placed) : soft, where, config.CardCoordsEdge, config.CardCoordsEdgeWidth);
+            Words(whereAt, config.CardCoordsColour is { } placed ? Of(placed) : soft, where, config.CardCoordsEdge, config.CardCoordsEdgeWidth, "sky.coords");
         }
 
 
@@ -468,12 +505,23 @@ public sealed partial class MapSidebarWindow
             }
 
             // It stays put while parts are being dragged about.
-            meShown = DrawPet(draw, player, meAt, mePixel, meAt.X - min.X - (4f * scale), wet, alpha, cardMoving);
+            if (sample)
+                DrawSelf(draw, meAt, mePixel, new SelfPose(SelfDoing.Stand, ImGui.GetTime(), 0f, false, false, false), wet, alpha);
+            else
+                meShown = DrawPet(draw, player, meAt, mePixel, meAt.X - min.X - (4f * scale), wet, alpha, cardMoving);
             selfWithin = null;
             draw.PopClipRect();
         }
 
         draw.ChannelsMerge();
+
+        if (sample)
+        {
+            if (rows_.Count > 0 && place == StripUnder)
+                ImGui.Dummy(new Vector2(width, stripHigh));
+            pushed?.Dispose();
+            return;
+        }
 
         (cardMin, cardSize, cardKey) = (min, size, template);
         (cardWholeMin, cardWholeMax) = (wholeMin, wholeMax);
@@ -578,7 +626,7 @@ public sealed partial class MapSidebarWindow
             if (overStrip)
             {
                 var rowAt = (int)MathF.Floor((ImGui.GetMousePos().Y - strip.Y - (pad / 2f)) / stripLine);
-                ImGui.SetTooltip(rowAt >= 0 && rowAt < stripKeys.Count
+                Hint.Text(rowAt >= 0 && rowAt < stripKeys.Count
                     ? $"{UsualName(stripKeys[rowAt])}\nRight-click to change it"
                     : "Right-click to change the timers");
             }
@@ -588,6 +636,7 @@ public sealed partial class MapSidebarWindow
                 using var usual = Fonts.Plain();
                 DrawStripMenu();
                 usual?.Dispose();
+                Hint.MenuRow();
                 ImGui.EndPopup();
             }
 
@@ -608,19 +657,19 @@ public sealed partial class MapSidebarWindow
             if (onIcon)
                 DrawForecast(weather, icon);
             else if (onTime)
-                ImGui.SetTooltip($"{string.Join('\n', AllTimers())}\n\nClick to set alarms\nRight-click to change the time");
+                Hint.Text($"{string.Join('\n', AllTimers())}\n\nClick to set alarms\nRight-click to change the time");
             else if (onZone)
-                ImGui.SetTooltip($"{zone}\nClick to open its map\nRight-click for its lines");
+                Hint.Text($"{zone}\nClick to open its map\nRight-click for its lines");
             else if (onCoords)
-                ImGui.SetTooltip($"You're at {where}\nClick to copy");
+                Hint.Text($"You're at {where}\nClick to copy");
             else if (onSky)
             {
                 // An Eorzea hour is 175 real seconds.
                 var turn = day ? 64800 - past : past < 21600 ? 21600 - past : 108000 - past;
-                ImGui.SetTooltip($"{(day ? "Day: night falls" : "Night: the sun rises")} in {Wait(TimeSpan.FromSeconds(turn * 7 / 144))}");
+                Hint.Text($"{(day ? "Day: night falls" : "Night: the sun rises")} in {Wait(TimeSpan.FromSeconds(turn * 7 / 144))}");
             }
             else
-                ImGui.SetTooltip("Right-click for options");
+                Hint.Text("Right-click for options");
         }
 
         if (hovered && ImGui.IsMouseClicked(ImGuiMouseButton.Left))
@@ -639,6 +688,7 @@ public sealed partial class MapSidebarWindow
             ImGui.TextColored(Theme.AccentText, "Alarms");
             DrawAlarms();
             plain?.Dispose();
+            Hint.MenuRow();
             ImGui.EndPopup();
         }
     }
@@ -811,6 +861,7 @@ public sealed partial class MapSidebarWindow
             partSpots[part] = (spot.Base, to, spot.Size);
         }
 
+        Looks.Section("Position", "move it with the arrows or bars", "dot", true);
         // Shift makes the arrows step by 10.
         var (least, most) = ((low - cardMin) / scale, (high - cardMin) / scale);
         var (x, y) = ((int)MathF.Round(from.X), (int)MathF.Round(from.Y));
@@ -828,52 +879,69 @@ public sealed partial class MapSidebarWindow
                 saveConfig();
             }
         }
+
+        Looks.End();
     }
 
     private void DrawCoordsOptions()
     {
         var width = ImGui.GetFontSize() * 9f;
         TabRow("coords", "Appearance");
-        var show = config.CardCoords;
-        if (ImGui.Checkbox("Show coordinates##coords", ref show))
+        Looks.Next = new()
+        {
+            Size = config.CardCoordsSize, Colour = config.CardCoordsColour ?? config.CardDayText ?? DayWords,
+            Stroke = config.CardCoordsEdge ?? config.CardTextEdge ?? WarmStroke, StrokeWidth = config.CardCoordsEdgeWidth ?? config.CardTextEdgeWidth,
+            Font = config.Look("sky.coords").Font,
+        };
+        var show = Looks.Section("Coordinates", "where you are, on the card", "X Y", false, config.CardCoords, out var toggled);
+        if (toggled)
         {
             config.CardCoords = show;
             saveConfig();
         }
 
-        var size = config.CardCoordsSize;
-        if (Sliders.Int("Size %##coords", ref size, 60, 180, "%d", width + ImGui.GetFrameHeight(), out var sized, 100))
-            config.CardCoordsSize = size;
-        if (sized)
-            saveConfig();
-
-        var colour = config.CardCoordsColour ?? config.CardDayText ?? DayWords;
-        if (ImGui.ColorEdit4("Colour##coords", ref colour, ImGuiColorEditFlags.NoInputs))
+        if (show)
         {
-            config.CardCoordsColour = colour;
-            saveConfig();
-        }
-
-        if (config.CardCoordsColour != null)
-        {
-            ImGui.SameLine();
-            if (Theme.SmallButton("Usual##coordscolour"))
-            {
-                config.CardCoordsColour = null;
+            var size = config.CardCoordsSize;
+            if (Sliders.Int("Size %##coords", ref size, 60, 180, "%d", width + ImGui.GetFrameHeight(), out var sized, 100))
+                config.CardCoordsSize = size;
+            if (sized)
                 saveConfig();
+
+            var colour = config.CardCoordsColour ?? config.CardDayText ?? DayWords;
+            if (Looks.Colour("Colour##coords", ref colour, ImGuiColorEditFlags.NoInputs))
+            {
+                config.CardCoordsColour = colour;
+                saveConfig();
+            }
+
+            if (config.CardCoordsColour != null)
+            {
+                ImGui.SameLine();
+                if (Theme.SmallButton("Usual##coordscolour"))
+                {
+                    config.CardCoordsColour = null;
+                    saveConfig();
+                }
             }
         }
 
-        DrawPartStroke("coords", config.CardCoordsEdge, config.CardCoordsEdgeWidth,
-            (edge, thick) => (config.CardCoordsEdge, config.CardCoordsEdgeWidth) = (edge, thick));
+        Looks.End();
+        if (show)
+        {
+            DrawPartStroke("coords", config.CardCoordsEdge, config.CardCoordsEdgeWidth,
+                (edge, thick) => (config.CardCoordsEdge, config.CardCoordsEdgeWidth) = (edge, thick));
+        }
     }
 
     // One part's own stroke. Untouched, it follows the card's.
     private void DrawPartStroke(string id, Vector4? colour, float? own, Action<Vector4?, float?> set)
     {
         var thick = own ?? config.CardTextEdgeWidth;
-        var stroked = thick > 0f;
-        if (ImGui.Checkbox($"Stroke##{id}", ref stroked))
+        var picture = id == "coords" ? "X Y" : id == "cardtime" ? "1:27" : "Aa";
+        Looks.Next = new() { Colour = Theme.Field, Stroke = colour ?? config.CardTextEdge ?? WarmStroke, StrokeWidth = Math.Max(thick, 0f) };
+        var stroked = Looks.Section($"Outline##{id}".Split('#')[0], "the edge around those letters", picture, true, thick > 0f, out var toggled);
+        if (toggled)
         {
             set(colour, stroked ? Math.Max(config.CardTextEdgeWidth, 1f) : 0f);
             saveConfig();
@@ -882,8 +950,7 @@ public sealed partial class MapSidebarWindow
         if (stroked)
         {
             var edge = colour ?? config.CardTextEdge ?? WarmStroke;
-            ImGui.SameLine();
-            if (ImGui.ColorEdit4($"Colour##{id}edge", ref edge, ImGuiColorEditFlags.NoInputs))
+            if (Looks.Colour($"Colour##{id}edge", ref edge, ImGuiColorEditFlags.NoInputs))
             {
                 set(edge, own);
                 saveConfig();
@@ -896,6 +963,7 @@ public sealed partial class MapSidebarWindow
                 saveConfig();
         }
 
+        Looks.End();
         if ((colour != null || own != null) && Theme.SmallButton($"Same as the card##{id}stroke"))
         {
             set(null, null);
@@ -906,38 +974,51 @@ public sealed partial class MapSidebarWindow
     private void DrawZoneLook()
     {
         var width = ImGui.GetFontSize() * 9f;
-        var show = config.CardZone;
-        if (ImGui.Checkbox("Show zone name##zonelook", ref show))
+        Looks.Next = new()
+        {
+            Size = config.CardZoneSize, Colour = config.CardZoneColour ?? config.CardDayText ?? DayWords,
+            Stroke = config.CardZoneEdge ?? config.CardTextEdge ?? WarmStroke, StrokeWidth = config.CardZoneEdgeWidth ?? config.CardTextEdgeWidth,
+            Font = config.Look("sky.zone").Font,
+        };
+        var show = Looks.Section("Zone name", "the place, on the card", "Aa", false, config.CardZone, out var toggled);
+        if (toggled)
         {
             config.CardZone = show;
             saveConfig();
         }
 
-        var size = config.CardZoneSize;
-        if (Sliders.Int("Size %##zonelook", ref size, 60, 150, "%d", width + ImGui.GetFrameHeight(), out var sized, 100))
-            config.CardZoneSize = size;
-        if (sized)
-            saveConfig();
-
-        var colour = config.CardZoneColour ?? config.CardDayText ?? DayWords;
-        if (ImGui.ColorEdit4("Colour##zonelook", ref colour, ImGuiColorEditFlags.NoInputs))
+        if (show)
         {
-            config.CardZoneColour = colour;
-            saveConfig();
-        }
-
-        if (config.CardZoneColour != null)
-        {
-            ImGui.SameLine();
-            if (Theme.SmallButton("Usual##zonecolour"))
-            {
-                config.CardZoneColour = null;
+            var size = config.CardZoneSize;
+            if (Sliders.Int("Size %##zonelook", ref size, 60, 150, "%d", width + ImGui.GetFrameHeight(), out var sized, 100))
+                config.CardZoneSize = size;
+            if (sized)
                 saveConfig();
+
+            var colour = config.CardZoneColour ?? config.CardDayText ?? DayWords;
+            if (Looks.Colour("Colour##zonelook", ref colour, ImGuiColorEditFlags.NoInputs))
+            {
+                config.CardZoneColour = colour;
+                saveConfig();
+            }
+
+            if (config.CardZoneColour != null)
+            {
+                ImGui.SameLine();
+                if (Theme.SmallButton("Usual##zonecolour"))
+                {
+                    config.CardZoneColour = null;
+                    saveConfig();
+                }
             }
         }
 
-        DrawPartStroke("zonelook", config.CardZoneEdge, config.CardZoneEdgeWidth,
-            (edge, thick) => (config.CardZoneEdge, config.CardZoneEdgeWidth) = (edge, thick));
+        Looks.End();
+        if (show)
+        {
+            DrawPartStroke("zonelook", config.CardZoneEdge, config.CardZoneEdgeWidth,
+                (edge, thick) => (config.CardZoneEdge, config.CardZoneEdgeWidth) = (edge, thick));
+        }
     }
 
     private void DrawZoneOptions()
@@ -947,7 +1028,7 @@ public sealed partial class MapSidebarWindow
         var lines = Math.Clamp(config.CardZoneLines, 1, 3);
         if (tab == 1)
         {
-            ImGui.TextColored(Theme.Muted, "How many lines");
+            Looks.Section("Lines", "how the zone's name is split", "Aa");
             foreach (var (count, label) in new[] { (1, "One"), (2, "Two"), (3, "Three") })
             {
                 if (count > 1)
@@ -979,6 +1060,8 @@ public sealed partial class MapSidebarWindow
                     saveConfig();
                 }
             }
+
+            Looks.End();
         }
         else
         {
@@ -999,6 +1082,7 @@ public sealed partial class MapSidebarWindow
             // Says what's being changed.
             ImGui.TextColored(Theme.AccentText, menuPart switch { "time" => "Editing: The time", "zone" => "Editing: Zone name", "icon" => "Editing: Weather icon", _ => "Editing: Coordinates" });
             ImGui.Separator();
+            SkyPreview();
             DrawMoveButtons(menuPart);
             ImGui.Separator();
             if (menuPart == "time")
@@ -1009,7 +1093,10 @@ public sealed partial class MapSidebarWindow
                 DrawCoordsOptions();
             else
                 DrawZoneOptions();
+            if (MenuFoot("Puts this part of the card back as it started"))
+                UsualCardPart(menuPart);
             plain?.Dispose();
+            Hint.MenuRow();
             ImGui.EndPopup();
             return;
         }
@@ -1018,6 +1105,7 @@ public sealed partial class MapSidebarWindow
         if (menuPart == "me" && config.CardMe)
         {
             MenuTitle("Editing: Your pixel self");
+            SelfPreview();
             DrawSelfOptions();
             ImGui.Separator();
             if (MenuRow(Dalamud.Interface.FontAwesomeIcon.EyeSlash, "Hide your pixel self", danger: true))
@@ -1026,7 +1114,10 @@ public sealed partial class MapSidebarWindow
                 saveConfig();
             }
 
+            if (MenuFoot("Puts your pixel self's choices back as they started"))
+                UsualSelf();
             plain?.Dispose();
+            Hint.MenuRow();
             ImGui.EndPopup();
             return;
         }
@@ -1042,7 +1133,8 @@ public sealed partial class MapSidebarWindow
             MenuTitle("Editing: The card");
         }
 
-        DrawSkyCardOptions();
+        SkyPreview();
+        DrawSkyCardOptions(true);
         ImGui.Separator();
         if (MenuRow(Dalamud.Interface.FontAwesomeIcon.EyeSlash, "Hide this card", danger: true))
         {
@@ -1051,12 +1143,15 @@ public sealed partial class MapSidebarWindow
             saveConfig();
         }
 
+        if (MenuFoot("Puts the card's look back as it started"))
+            ResetCardLook();
         plain?.Dispose();
+        Hint.MenuRow();
         ImGui.EndPopup();
     }
 
     /// <summary>What the card shows and how it looks; in its right-click menu and in Settings.</summary>
-    public void DrawSkyCardOptions()
+    public void DrawSkyCardOptions(bool inMenu = false)
     {
         void Toggle(string label, bool value, Action<bool> set)
         {
@@ -1069,7 +1164,7 @@ public sealed partial class MapSidebarWindow
         void Colour(string label, Vector4? value, Vector4 normal, Action<Vector4?> set)
         {
             var colour = value ?? normal;
-            if (ImGui.ColorEdit4(label, ref colour, ImGuiColorEditFlags.NoInputs))
+            if (Looks.Colour(label, ref colour, ImGuiColorEditFlags.NoInputs))
             {
                 set(colour);
                 saveConfig();
@@ -1096,6 +1191,7 @@ public sealed partial class MapSidebarWindow
 
         if (tab == 0)
         {
+            Looks.Section("Layout", "where everything sits on the card", "box", true);
             ImGui.SetNextItemWidth(bar);
             var look = Math.Clamp(config.CardTemplate, 0, SkyTemplates.Count - 1);
             if (Chevrons.Combo("Template##card", ref look, SkyTemplates.Names))
@@ -1114,12 +1210,15 @@ public sealed partial class MapSidebarWindow
                     saveConfig();
                 }
 
-                ImGui.SetNextItemWidth(bar);
-                var style = Math.Clamp(config.CardSunStyle, 0, 3);
-                if (Chevrons.Combo("Sun style##cardown", ref style, SkyTemplates.SunNames))
+                if (config.CardSunMoon)
                 {
-                    config.CardSunStyle = style;
-                    saveConfig();
+                    ImGui.SetNextItemWidth(bar);
+                    var style = Math.Clamp(config.CardSunStyle, 0, 3);
+                    if (Chevrons.Combo("Sun style##cardown", ref style, SkyTemplates.SunNames))
+                    {
+                        config.CardSunStyle = style;
+                        saveConfig();
+                    }
                 }
 
                 Slide("Height##cardown", config.CardHeight, fresh.CardHeight, 2f, 8f, "%.1f", v => config.CardHeight = v);
@@ -1134,6 +1233,7 @@ public sealed partial class MapSidebarWindow
                 saveConfig();
             }
 
+            Looks.End();
             if (Theme.Group("Saved appearances##cardlooks"))
             {
                 DrawCardLooks(bar);
@@ -1152,19 +1252,19 @@ public sealed partial class MapSidebarWindow
                 Theme.EndGroup();
             }
 
-            if (Theme.Group("The weather icon"))
+            if (config.CardWeather && Theme.Group("The weather icon"))
             {
                 DrawIconOptions();
                 Theme.EndGroup();
             }
 
-            if (Theme.Group("The coordinates"))
+            if (config.CardCoords && Theme.Group("The coordinates"))
             {
                 DrawCoordsOptions();
                 Theme.EndGroup();
             }
 
-            if (Theme.Group("The zone name"))
+            if (config.CardZone && Theme.Group("The zone name"))
             {
                 DrawZoneOptions();
                 Theme.EndGroup();
@@ -1179,6 +1279,12 @@ public sealed partial class MapSidebarWindow
 
         if (tab == 1)
         {
+            Looks.Next = new()
+            {
+                Size = config.CardTextPercent * 100 / 125, Colour = config.CardDayText ?? DayWords, Stroke = config.CardTextEdge ?? WarmStroke,
+                StrokeWidth = config.CardTextEdgeWidth, Font = config.CardFont, Weight = config.CardTextWeight,
+            };
+            Looks.Section("Words", "all the writing on the card", "Aa");
             ImGui.SetNextItemWidth(bar);
             var face = config.CardFont;
             if (Fonts.Combo("Font##card", ref face, "Nunito"))
@@ -1206,33 +1312,72 @@ public sealed partial class MapSidebarWindow
             Toggle("Easier to read (shade behind text)##card", config.CardShade, v => config.CardShade = v);
             Slide("Weight##cardtext", config.CardTextWeight, fresh.CardTextWeight, 0f, 2f, config.CardTextWeight <= 0f ? "Normal" : "+%.1f", v => config.CardTextWeight = v);
 
-            Toggle("Text stroke##card", config.CardTextEdgeWidth > 0f, v => config.CardTextEdgeWidth = v ? 1f : 0f);
-            if (config.CardTextEdgeWidth > 0f)
+            Looks.End();
+
+            Looks.Next = new() { Colour = Theme.Field, Stroke = config.CardTextEdge ?? WarmStroke, StrokeWidth = config.CardTextEdgeWidth };
+            var lined = Looks.Section("Text outline", "the edge around the writing", "Aa", true, config.CardTextEdgeWidth > 0f, out var flipped);
+            if (flipped)
             {
-                ImGui.SameLine();
+                config.CardTextEdgeWidth = lined ? 1f : 0f;
+                saveConfig();
+            }
+
+            if (lined)
+            {
                 Colour("Colour##cardstroke", config.CardTextEdge, WarmStroke, v => config.CardTextEdge = v);
                 Slide("Thickness##cardtext", config.CardTextEdgeWidth, fresh.CardTextEdgeWidth, 0.5f, 3f, "%.1f", v => config.CardTextEdgeWidth = v);
             }
+
+            Looks.End();
+
+            Looks.Next = new() { Colour = config.CardDayText ?? DayWords, Stroke = config.CardNightText, StrokeWidth = 1f };
+            Looks.Section("Word colours", "the writing, by day and by night", "Aa");
             Colour("Day text##card", config.CardDayText, DayWords, v => config.CardDayText = v);
             Colour("Night text##card", config.CardNightText, new Vector4(0.95f, 0.93f, 1f, 1f), v => config.CardNightText = v);
+            Looks.End();
         }
 
         if (tab == 2)
         {
-            Colour("Day background##card", config.CardDay, CardDayColour, v => config.CardDay = v);
-            Colour("Night background##card", config.CardNight, CardNightColour, v => config.CardNight = v);
-            Toggle("Border##card", config.CardBorder, v => config.CardBorder = v);
-            if (config.CardBorder)
+            Looks.Next = new() { Colour = config.CardDay ?? CardDayColour, Rounding = config.CardRounding };
+            Looks.Section("Background", "behind everything on the card", "box");
+            Colour("Day##card", config.CardDay, CardDayColour, v => config.CardDay = v);
+            Colour("Night##card", config.CardNight, CardNightColour, v => config.CardNight = v);
+            Looks.End();
+
+            Looks.Next = new() { Colour = config.CardEdge ?? Theme.Pink, Thickness = config.CardEdgeWidth, Rounding = config.CardRounding };
+            var edged = Looks.Section("Border", "the line around the card", "box", true, config.CardBorder, out var flipped);
+            if (flipped)
             {
-                ImGui.SameLine();
+                config.CardBorder = edged;
+                saveConfig();
+            }
+
+            if (edged)
+            {
                 Colour("Colour##cardborder", config.CardEdge, Theme.Pink, v => config.CardEdge = v);
                 Slide("Thickness##cardedge", config.CardEdgeWidth, fresh.CardEdgeWidth, 0.5f, 5f, "%.1f", v => config.CardEdgeWidth = v);
             }
-            Slide("Round corners##card", config.CardRounding, fresh.CardRounding, 0f, 24f, "%.0f", v => config.CardRounding = v);
+
+            Looks.End();
+
+            Looks.Next = new() { Rounding = config.CardRounding, Thickness = 2f };
+            // Off is square corners.
+            var rounded = Looks.Section("Rounded corners", "how round the card is", "box", true, config.CardRounding > 0f, out var turned);
+            if (turned)
+            {
+                config.CardRounding = rounded ? fresh.CardRounding : 0f;
+                saveConfig();
+            }
+
+            if (rounded)
+                Slide("Roundness##card", config.CardRounding, fresh.CardRounding, 1f, 24f, "%.0f", v => config.CardRounding = v);
+            Looks.End();
         }
 
         if (tab == 3)
         {
+            Looks.Section("Sky and weather", "what's drawn behind the words", "box");
             var sky = Math.Clamp(config.CardSky, 0, 2);
             ImGui.SetNextItemWidth(bar);
             if (Chevrons.Combo("Sky##cardsky", ref sky, "Follows the time\0Always day\0Always night\0"))
@@ -1263,6 +1408,8 @@ public sealed partial class MapSidebarWindow
 
                 ImGui.EndCombo();
             }
+
+            Looks.End();
         }
 
         if (tab == 3 && Theme.Group("Debug##carddebug"))
@@ -1271,25 +1418,31 @@ public sealed partial class MapSidebarWindow
             Theme.EndGroup();
         }
 
-        ImGui.Separator();
+        // A menu has this as its "Reset to default" button.
+        if (inMenu)
+            return;
 
+        ImGui.Separator();
         if (ImGui.Selectable("Reset appearance##card", false, ImGuiSelectableFlags.DontClosePopups))
-        {
-            config.CardDay = config.CardNight = config.CardDayText = config.CardNightText = config.CardEdge = config.CardTextEdge = null;
-            (config.CardFont, config.CardTextPercent, config.CardTextEdgeWidth, config.CardEdgeWidth, config.CardRounding) = (0, 125, 1f, 1.4f, 10f);
-            config.CardTextWeight = 0f;
-            config.CardShade = false;
-            config.CardClocks = 0;
-            (config.CardClock, config.Card12Hour, config.CardSeconds, config.CardClockName, config.CardTimeSize, config.CardTimeColour, config.CardTimers) = (0, false, false, true, 100, null, 0);
-            (config.CardTimeEdge, config.CardTimeEdgeWidth) = (null, null);
-            (config.CardCoordsSize, config.CardCoordsColour, config.CardCoordsEdge, config.CardCoordsEdgeWidth) = (100, null, null, null);
-            ResetWeatherIcon();
-            (config.CardZoneSize, config.CardZoneColour, config.CardZoneEdge, config.CardZoneEdgeWidth) = (100, null, null, null);
-            config.CardZoneLines = 2;
-            config.ZoneBreaks.Clear();
-            (config.CardSky, config.CardFixedWeather) = (0, 0u);
-            saveConfig();
-        }
+            ResetCardLook();
+    }
+
+    private void ResetCardLook()
+    {
+        config.CardDay = config.CardNight = config.CardDayText = config.CardNightText = config.CardEdge = config.CardTextEdge = null;
+        (config.CardFont, config.CardTextPercent, config.CardTextEdgeWidth, config.CardEdgeWidth, config.CardRounding) = (0, 125, 1f, 1.4f, 10f);
+        config.CardTextWeight = 0f;
+        config.CardShade = false;
+        config.CardClocks = 0;
+        (config.CardClock, config.Card12Hour, config.CardSeconds, config.CardClockName, config.CardTimeSize, config.CardTimeColour, config.CardTimers) = (0, false, false, true, 100, null, 0);
+        (config.CardTimeEdge, config.CardTimeEdgeWidth) = (null, null);
+        (config.CardCoordsSize, config.CardCoordsColour, config.CardCoordsEdge, config.CardCoordsEdgeWidth) = (100, null, null, null);
+        ResetWeatherIcon();
+        (config.CardZoneSize, config.CardZoneColour, config.CardZoneEdge, config.CardZoneEdgeWidth) = (100, null, null, null);
+        config.CardZoneLines = 2;
+        config.ZoneBreaks.Clear();
+        (config.CardSky, config.CardFixedWeather) = (0, 0u);
+        saveConfig();
     }
 
 

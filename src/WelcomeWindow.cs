@@ -13,6 +13,20 @@ public sealed class WelcomeWindow
     // Newest first. Add an entry at the top with each release; only the top one is shown.
     private static readonly (string Version, (FontAwesomeIcon Icon, string Head, string Text)[] Lines)[] Changes =
     {
+        ("1.0.5", new[]
+        {
+            (FontAwesomeIcon.ShoePrints, "Walk with", "vnavmesh by default, or pick MappingTheRealm"),
+            (FontAwesomeIcon.Dragon, "Pixel fights", "Blows both ways, then victory or defeat"),
+            (FontAwesomeIcon.Fish, "Pixel gathering", "Ore, logs, and fish held up"),
+            (FontAwesomeIcon.Box, "Hand-off parcel", "Your pixel self carries the plugin’s icon"),
+            (FontAwesomeIcon.Flag, "FATE banner", "Fills with gold as the FATE goes"),
+            (FontAwesomeIcon.Clone, "Card games", "A desk and cards during Triple Triad"),
+            (FontAwesomeIcon.Map, "Treasure maps", "Pick one in the Toolbox and go gather it"),
+            (FontAwesomeIcon.Hammer, "Pixel moments", "Crafting, level ups and full bags"),
+            (FontAwesomeIcon.EyeSlash, "Finished rows", "Can hide until they are available again"),
+            (FontAwesomeIcon.Thumbtack, "Unlock", "Right-click the swap button to free it from the map"),
+            (FontAwesomeIcon.Eraser, "Unticking", "One group at a time, or everything"),
+        }),
         ("1.0.4", new[]
         {
             (FontAwesomeIcon.Search, "Search", "Every gatherable item, in every zone"),
@@ -156,7 +170,7 @@ public sealed class WelcomeWindow
         if (Theme.IconCircle("##welcomecross", FontAwesomeIcon.Times, first ? Vector4.One : Theme.Text, side))
             Close();
         if (ImGui.IsItemHovered())
-            ImGui.SetTooltip("Close");
+            Hint.Text("Close");
         ImGui.SetCursorPos(at);
     }
 
@@ -241,7 +255,7 @@ public sealed class WelcomeWindow
         if (over)
         {
             ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
-            ImGui.SetTooltip("Click to see which you have");
+            Hint.Text("Click to see which you have");
         }
 
         var draw = ImGui.GetWindowDrawList();
@@ -273,7 +287,7 @@ public sealed class WelcomeWindow
 
     // Lines about automated features, by heading; left out for those who keep automation off.
     private static readonly System.Collections.Generic.HashSet<string> Automated = new()
-        { "Faster gathering", "Gathering skills", "Backup item", "Cordials", "Fishing", "Hand-off" };
+        { "Faster gathering", "Gathering skills", "Backup item", "Cordials", "Fishing", "Hand-off", "Hand-off parcel" };
 
     // Only what the latest version added.
     private void DrawChanges()

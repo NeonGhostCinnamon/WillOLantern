@@ -116,49 +116,71 @@ public sealed partial class MapSidebarWindow
         var width = ImGui.GetFontSize() * 9f;
         if (tab == 0)
         {
-            DrawClockChoice();
+            Looks.Section("Clock", "how the time reads", "1:27");
+            if (!config.CardTime)
+            {
+                Toggle("Show the time on the card##card", config.CardTime, v => config.CardTime = v);
+            }
+            else
+            {
+                DrawClockChoice();
 
-            Toggle("12-hour clock##card", config.Card12Hour, v => config.Card12Hour = v);
-            Toggle("Seconds##card", config.CardSeconds, v => config.CardSeconds = v);
-            Toggle("Name the clock (ET, LT, ST)##card", config.CardClockName, v => config.CardClockName = v);
+                Toggle("12-hour clock##card", config.Card12Hour, v => config.Card12Hour = v);
+                Toggle("Seconds##card", config.CardSeconds, v => config.CardSeconds = v);
+                Toggle("Name the clock (ET, LT, ST)##card", config.CardClockName, v => config.CardClockName = v);
+            }
+
+            Looks.End();
         }
         else if (tab == 1)
         {
+            Looks.Section("Where timers show", "the row of countdowns", "box", true);
             StripShowing();
-            ImGui.Separator();
+            Looks.End();
+            Looks.Section("Which timers", "the ones in that row", "1:27");
             StripWhich();
+            Looks.End();
         }
         else if (tab == 2)
         {
-            ImGui.TextColored(Theme.Muted, "The time");
-            var size = config.CardTimeSize;
-            if (Sliders.Int("Size %##cardtime", ref size, 60, 220, "%d", width + ImGui.GetFrameHeight(), out var sized, new Configuration().CardTimeSize))
-                config.CardTimeSize = size;
-            if (sized)
-                saveConfig();
-
-            var colour = config.CardTimeColour ?? config.CardDayText ?? DayWords;
-            if (ImGui.ColorEdit4("Colour##cardtime", ref colour, ImGuiColorEditFlags.NoInputs))
+            if (config.CardTime)
             {
-                config.CardTimeColour = colour;
-                saveConfig();
-            }
-
-            if (config.CardTimeColour != null)
-            {
-                ImGui.SameLine();
-                if (Theme.SmallButton("Usual##cardtimecolour"))
+                Looks.Next = new()
                 {
-                    config.CardTimeColour = null;
+                    Size = config.CardTimeSize, Colour = config.CardTimeColour ?? config.CardDayText,
+                    Stroke = config.CardTimeEdge ?? config.CardTextEdge, StrokeWidth = config.CardTimeEdgeWidth ?? config.CardTextEdgeWidth,
+                    Font = config.Look("sky.time").Font,
+                };
+                Looks.Section("The time", "the clock on the card", "1:27");
+                var size = config.CardTimeSize;
+                if (Sliders.Int("Size %##cardtime", ref size, 60, 220, "%d", width + ImGui.GetFrameHeight(), out var sized, new Configuration().CardTimeSize))
+                    config.CardTimeSize = size;
+                if (sized)
+                    saveConfig();
+
+                var colour = config.CardTimeColour ?? config.CardDayText ?? DayWords;
+                if (Looks.Colour("Colour##cardtime", ref colour, ImGuiColorEditFlags.NoInputs))
+                {
+                    config.CardTimeColour = colour;
                     saveConfig();
                 }
+
+                if (config.CardTimeColour != null)
+                {
+                    ImGui.SameLine();
+                    if (Theme.SmallButton("Usual##cardtimecolour"))
+                    {
+                        config.CardTimeColour = null;
+                        saveConfig();
+                    }
+                }
+
+                Looks.End();
+                DrawPartStroke("cardtime", config.CardTimeEdge, config.CardTimeEdgeWidth,
+                    (edge, thick) => (config.CardTimeEdge, config.CardTimeEdgeWidth) = (edge, thick));
             }
 
-            DrawPartStroke("cardtime", config.CardTimeEdge, config.CardTimeEdgeWidth,
-                (edge, thick) => (config.CardTimeEdge, config.CardTimeEdgeWidth) = (edge, thick));
-
             ImGui.Spacing();
-            ImGui.TextColored(Theme.Muted, "The timers under the card");
             StripLook();
         }
         else
@@ -248,7 +270,8 @@ public sealed partial class MapSidebarWindow
             ImGui.TextUnformatted(text);
         }
 
-        ImGui.BeginTooltip();
+        if (!Hint.Begin("tip:forecast", "Weather forecast"))
+            return;
         Row(nowIcon, $"Now: {now}");
         var unix = UnixNow;
         var start = unix - (unix % WeatherSpan);
@@ -326,6 +349,13 @@ public sealed partial class MapSidebarWindow
     /// <summary>The alarms and the form to add one; shown from the card and in Settings.</summary>
     public void DrawAlarms()
     {
+        var chime = config.AlarmSound;
+        if (ImGui.Checkbox("Sound with alarms##alarmsound", ref chime))
+        {
+            config.AlarmSound = chime;
+            saveConfig();
+        }
+
         Alarm? gone = null;
         for (var i = 0; i < config.Alarms.Count; i++)
         {

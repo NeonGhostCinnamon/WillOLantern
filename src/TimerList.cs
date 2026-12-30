@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Numerics;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Interface;
 using FFXIVClientStructs.FFXIV.Client.Game;
@@ -19,6 +20,7 @@ public sealed partial class MapSidebarWindow
     {
         new("daily", "Daily reset", "Roulettes, Mini Cactpot and other dailies", () => Until(15)),
         new("weekly", "Weekly reset", "Tomestone caps, Custom Deliveries and other weeklies", () => Until(8, DayOfWeek.Tuesday)),
+        new("deliveries", "Custom deliveries reset", "The week's delivery allowances come back", () => Until(8, DayOfWeek.Tuesday)),
         new("jumbo", "Jumbo Cactpot draw", "Gold Saucer, weekly, at your region's time", JumboDraw),
         new("fashion", "Fashion Report judging", "Opens Friday, closes with the weekly reset", () => Until(8, DayOfWeek.Friday)),
         new("gate", "Gold Saucer GATE", "Every 20 minutes", () => Every(1200)),
@@ -109,57 +111,192 @@ public sealed partial class MapSidebarWindow
         return wait.TotalSeconds < 60 ? $" \u00b7 {due.Name} now" : $" \u00b7 {due.Name} in {(int)Math.Ceiling(wait.TotalMinutes)} min";
     }
 
+    // One card to a timer, the soonest at the top and the time out on the right.
     private void DrawTimerSection()
     {
-        var size = ImGui.GetFrameHeight() * 0.85f;
-        var scale = Dalamud.Interface.Utility.ImGuiHelpers.GlobalScale;
-        string? gone = null;
-        foreach (var timer in config.ListTimers.Select(id => GameTimers().FirstOrDefault(t => t.Id == id)).OfType<GameTimer>())
+        var rows = config.ListTimers.Select(id => GameTimers().FirstOrDefault(t => t.Id == id)).OfType<GameTimer>()
+            .Select(t => (Key: t.Id, Name: Label(t.Id, t.Name), Left: t.Next(), Game: (GameTimer?)t, Own: (Countdown?)null))
+            .Concat(config.Countdowns.Select(c => (Key: OwnKey(c), Name: Label(OwnKey(c), c.Name),
+                Left: (TimeSpan?)TimeSpan.FromSeconds(Math.Max(c.Ends - UnixNow, 0)), Game: (GameTimer?)null, Own: (Countdown?)c)))
+            // The ones that can't be told just now go last.
+            .OrderBy(r => r.Left ?? TimeSpan.MaxValue)
+            .ToList();
+
+        GameTimer? dropped = null;
+        Countdown? droppedOwn = null;
+        foreach (var row in rows)
         {
-            var belled = Reminds(timer.Id);
-            if (Theme.AccentIcon($"##bell{timer.Id}", FontAwesomeIcon.Bell, belled ? Theme.AccentText : Theme.Muted, Theme.AccentText, size))
-            {
-                SetReminds(timer.Id, !belled);
-            }
+            if (!DrawTimerCard(row.Key, row.Name, row.Left, row.Game, row.Own))
+                continue;
 
-            if (ImGui.IsItemHovered())
-                ImGui.SetTooltip(belled ? "You'll be told. Click to stop." : "Tell me when");
-
-            ImGui.SameLine();
-            ImGui.BeginGroup();
-            ImGui.TextUnformatted(Label(timer.Id, timer.Name));
-            var left = timer.Next();
-            ImGui.TextColored(Theme.Muted, left is not { } wait ? timer.Id == "fete" ? "visit the Firmament" : "not known yet" : wait == TimeSpan.Zero ? "now" : $"in {Wait(wait)}");
-            ImGui.EndGroup();
-            if (GoesSomewhere(timer.Id) && ImGui.IsItemClicked())
-                GoToTimer(timer.Id);
-            if (ImGui.IsItemHovered())
-                ImGui.SetTooltip(GoesSomewhere(timer.Id)
-                    ? $"{timer.What}\nClick to go there, right-click for options"
-                    : $"{timer.What}\nRight-click for options");
-            if (DrawTimerMenu(timer.Id, timer.Name))
-                gone = timer.Id;
-
-            ImGui.SameLine(Math.Max(ImGui.GetContentRegionMax().X - size - scale, 0f));
-            if (Theme.AccentIcon($"##drop{timer.Id}", FontAwesomeIcon.Times, Theme.Muted, Theme.AccentText, size))
-                gone = timer.Id;
+            (dropped, droppedOwn) = (row.Game, row.Own);
         }
 
-        if (gone != null)
+        if (dropped != null)
         {
-            config.ListTimers.Remove(gone);
-            config.TimerBells.Remove(gone);
+            config.ListTimers.Remove(dropped.Id);
+            config.TimerBells.Remove(dropped.Id);
             saveConfig();
         }
 
-        DrawOwnCountdowns(size, scale);
+        if (droppedOwn != null)
+        {
+            config.Countdowns.Remove(droppedOwn);
+            saveConfig();
+        }
+
+        DrawTimerAdding();
+    }
+
+    private static string ShortWait(TimeSpan wait) =>
+        wait.TotalDays >= 1 ? $"{(int)wait.TotalDays}d {wait.Hours}h"
+        : wait.TotalHours >= 1 ? $"{(int)wait.TotalHours}h {wait.Minutes}m"
+        : wait.TotalMinutes >= 1 ? $"{wait.Minutes}m"
+        : $"{wait.Seconds}s";
+
+    // True when it is to be taken off the list.
+    private bool DrawTimerCard(string key, string name, TimeSpan? left, GameTimer? game, Countdown? own)
+    {
+        var scale = Dalamud.Interface.Utility.ImGuiHelpers.GlobalScale;
+        var size = ImGui.GetFrameHeight() * 0.85f;
+        var pad = 6f * scale;
+        var gap = 7f * scale;
+        var line = ImGui.GetTextLineHeight();
+        var under = left == null ? game?.Id == "fete" ? "visit the Firmament" : "not known yet"
+            : key == "deliveries" && clientState.IsLoggedIn ? $"{DeliveriesLeft()} left to use" : string.Empty;
+        var height = MathF.Max(size, under.Length > 0 ? line * 2f : line) + (pad * 2f);
+        var at = ImGui.GetCursorScreenPos();
+        var width = ImGui.GetContentRegionAvail().X;
+        var draw = ImGui.GetWindowDrawList();
+        draw.AddRectFilled(at, at + new Vector2(width, height), ImGui.GetColorU32(Theme.GlassHover), 6f * scale);
+        var gone = false;
+        ImGui.PushID(key);
+
+        var warning = Warning(key, left);
+        var look = OptionsFor(key).WarnLook;
+        var speed = OptionsFor(key).WarnSpeed;
+        var tint = WarnTint(key);
+        var effect = warning ? OptionsFor(key).WarnText : 0;
+        if (warning)
+            WarnUnder(look, at, new Vector2(width, height), speed, tint, WarnShare(key, left!.Value));
+
+        ImGui.SetCursorScreenPos(at + new Vector2(pad, (height - size) / 2f));
+        var iconVertex = draw.VtxBuffer.Size;
+        var iconMiddle = ImGui.GetCursorScreenPos() + new Vector2(size / 2f);
+        if (own != null)
+        {
+            if (Theme.AccentIcon("##again", FontAwesomeIcon.Undo, Theme.Muted, Theme.AccentText, size))
+            {
+                (own.Ends, own.Rang) = (UnixNow + (own.Minutes * 60L), false);
+                saveConfig();
+            }
+
+            if (ImGui.IsItemHovered())
+                Hint.Text("Start again\nRight-click for options");
+            OpenMenuOnRightClick(key);
+        }
+        else
+        {
+            var belled = Reminds(key);
+            if (Theme.AccentIcon("##bell", belled ? FontAwesomeIcon.Bell : FontAwesomeIcon.BellSlash, belled ? Theme.AccentText : Theme.Muted, Theme.AccentText, size))
+                SetReminds(key, !belled);
+            if (ImGui.IsItemHovered())
+                Hint.Text((belled ? "You'll be told. Click to stop." : "Tell me when") + "\nRight-click for options");
+            OpenMenuOnRightClick(key);
+        }
+
+        if (warning && look == WarnBell)
+            WarnRing(iconVertex, iconMiddle, speed);
+
+        var ready = left == TimeSpan.Zero;
+        var time = left is not { } wait ? string.Empty : ready ? "Ready" : ShortWait(wait);
+        var timeSize = ImGui.CalcTextSize(time);
+        var closeAt = at.X + width - pad - size;
+        var timeAt = new Vector2(closeAt - gap - timeSize.X - (ready ? pad : 0f), at.Y + ((height - line) / 2f));
+        var textAt = new Vector2(at.X + pad + size + gap, at.Y + ((height - (under.Length > 0 ? line * 2f : line)) / 2f));
+
+        // Everything between the two buttons is the card itself: click to go there, right-click for options.
+        ImGui.SetCursorScreenPos(new Vector2(textAt.X, at.Y));
+        ImGui.InvisibleButton("##card", new Vector2(MathF.Max(closeAt - gap - textAt.X, 1f), height));
+        var goes = game != null && GoesSomewhere(key);
+        if (goes && ImGui.IsItemClicked())
+            GoToTimer(key);
+        if (ImGui.IsItemHovered())
+            Hint.Text(game == null ? $"{name}\nRight-click for options"
+                : goes ? $"{name}: {game.What}\nClick to go there, right-click for options"
+                : $"{name}: {game.What}\nRight-click for options");
+        if (DrawTimerMenu(key, own?.Name ?? game!.Name))
+            gone = true;
+
+        draw.PushClipRect(textAt with { Y = at.Y }, new Vector2(timeAt.X - gap, at.Y + height), true);
+        WarnText(textAt, ImGui.GetColorU32(Theme.Text), name, effect, OptionsFor(key));
+        if (under.Length > 0)
+            draw.AddText(textAt + new Vector2(0f, line), ImGui.GetColorU32(Theme.Muted), under);
+        draw.PopClipRect();
+
+        if (ready)
+        {
+            var edge = new Vector2(pad, 1f * scale);
+            draw.AddRectFilled(timeAt - edge, timeAt + timeSize + edge, ImGui.GetColorU32(Theme.Green), 8f * scale);
+            WarnText(timeAt, ImGui.GetColorU32(new Vector4(0.07f, 0.19f, 0.12f, 1f)), time, effect, OptionsFor(key));
+        }
+        else if (warning && look == WarnBell)
+        {
+            var edge = new Vector2(6f * scale, 1f * scale);
+            draw.AddRectFilled(timeAt - edge, timeAt + timeSize + edge, ImGui.GetColorU32(tint), 8f * scale);
+            WarnText(timeAt, ImGui.GetColorU32(WarnInk(tint)), time, effect, OptionsFor(key));
+        }
+        else if (time.Length > 0)
+        {
+            WarnText(timeAt, ImGui.GetColorU32(Theme.AccentText), time, effect, OptionsFor(key));
+        }
+
+        if (warning)
+            WarnOver(look, at, new Vector2(width, height), WarnShare(key, left!.Value), speed, tint);
+
+        ImGui.SetCursorScreenPos(new Vector2(closeAt, at.Y + ((height - size) / 2f)));
+        if (Theme.AccentIcon("##drop", FontAwesomeIcon.Times, Theme.Muted, Theme.AccentText, size))
+            gone = true;
+
+        ImGui.PopID();
+        ImGui.SetCursorScreenPos(at);
+        ImGui.Dummy(new Vector2(width, height));
+        return gone;
+    }
+
+    // The button at a card's left end opens the same menu as the card itself.
+    private static void OpenMenuOnRightClick(string key)
+    {
+        if (ImGui.IsItemClicked(ImGuiMouseButton.Right))
+            ImGui.OpenPopup($"##timermenu{key}");
+    }
+
+    private string timerSearch = string.Empty;
+    private bool ownTimerOpen, ownTimerOther;
+
+    // Two buttons under the cards; the one for your own swaps them for a little form.
+    private void DrawTimerAdding()
+    {
+        if (ownTimerOpen)
+        {
+            DrawOwnTimerForm();
+            return;
+        }
 
         var spare = GameTimers().Where(t => !config.ListTimers.Contains(t.Id)).ToList();
-        if (spare.Count == 0)
-            return;
+        var width = ImGui.GetContentRegionAvail().X;
+        var half = spare.Count > 0 ? (width - ImGui.GetStyle().ItemSpacing.X) / 2f : width;
+        if (spare.Count > 0)
+        {
+            if (Theme.Button("+ Game timer##addgame", new Vector2(half, 0f)))
+                ImGui.OpenPopup("##addtimer");
+            ImGui.SameLine();
+        }
 
-        ImGui.SetNextItemWidth(-1f);
-        if (!Chevrons.BeginCombo("##addtimer", "Add a game timer"))
+        if (Theme.Button("+ My own##addown", new Vector2(half, 0f)))
+            ownTimerOpen = true;
+
+        if (!ImGui.BeginPopup("##addtimer"))
             return;
 
         // Ready to type into as soon as it opens.
@@ -169,7 +306,7 @@ public sealed partial class MapSidebarWindow
             ImGui.SetKeyboardFocusHere();
         }
 
-        ImGui.SetNextItemWidth(-1f);
+        ImGui.SetNextItemWidth(ImGui.GetFontSize() * 14f);
         ImGui.InputTextWithHint("##timersearch", "Search...", ref timerSearch, 40);
         Theme.ClearBox(ref timerSearch);
         var found = spare.Where(t => t.Name.Contains(timerSearch.Trim(), StringComparison.OrdinalIgnoreCase)
@@ -187,61 +324,40 @@ public sealed partial class MapSidebarWindow
             }
 
             if (ImGui.IsItemHovered())
-                ImGui.SetTooltip(timer.What);
+                Hint.Text(timer.What);
         }
 
-        ImGui.EndCombo();
+        Hint.MenuRow();
+        ImGui.EndPopup();
     }
 
-    private string timerSearch = string.Empty;
-
-    // Your own countdowns, the same ones the card lists.
-    private void DrawOwnCountdowns(float size, float scale)
+    private void DrawOwnTimerForm()
     {
-        Countdown? gone = null;
-        for (var i = 0; i < config.Countdowns.Count; i++)
-        {
-            var timer = config.Countdowns[i];
-            if (Theme.AccentIcon($"##again{i}", FontAwesomeIcon.Undo, Theme.Muted, Theme.AccentText, size))
-            {
-                (timer.Ends, timer.Rang) = (UnixNow + (timer.Minutes * 60L), false);
-                saveConfig();
-            }
-
-            if (ImGui.IsItemHovered())
-                ImGui.SetTooltip("Start again");
-
-            ImGui.SameLine();
-            ImGui.BeginGroup();
-            ImGui.TextUnformatted(Label(OwnKey(timer), timer.Name));
-            var left = timer.Ends - UnixNow;
-            ImGui.TextColored(Theme.Muted, left > 0 ? $"in {Wait(TimeSpan.FromSeconds(left))}" : "done");
-            ImGui.EndGroup();
-            if (ImGui.IsItemHovered())
-                ImGui.SetTooltip("Right-click for options");
-            if (DrawTimerMenu(OwnKey(timer), timer.Name))
-                gone = timer;
-
-            ImGui.SameLine(Math.Max(ImGui.GetContentRegionMax().X - size - scale, 0f));
-            if (Theme.AccentIcon($"##dropown{i}", FontAwesomeIcon.Times, Theme.Muted, Theme.AccentText, size))
-                gone = timer;
-        }
-
-        if (gone != null)
-        {
-            config.Countdowns.Remove(gone);
-            saveConfig();
-        }
-
-        if (!Chevrons.Tree("Your own timer##owntimer"))
-            return;
-
+        ImGui.TextUnformatted("New timer");
         ImGui.SetNextItemWidth(-1f);
         ImGui.InputTextWithHint("##ownname", "Timer name", ref countdownName, 30);
-        ImGui.SetNextItemWidth(ImGui.GetFontSize() * 6f);
-        if (ImGui.InputInt("minutes##own", ref countdownMinutes))
-            countdownMinutes = Math.Clamp(countdownMinutes, 1, 10080);
-        if (Theme.Button("Add timer##own"))
+
+        var spacing = ImGui.GetStyle().ItemSpacing.X;
+        var each = (ImGui.GetContentRegionAvail().X - (spacing * 4f)) / 5f;
+        foreach (var (label, minutes) in new[] { ("5m", 5), ("10m", 10), ("30m", 30), ("1h", 60) })
+        {
+            if (Theme.Button($"{label}##own", new Vector2(each, 0f), !ownTimerOther && countdownMinutes == minutes))
+                (countdownMinutes, ownTimerOther) = (minutes, false);
+            ImGui.SameLine();
+        }
+
+        if (Theme.Button("Other##own", new Vector2(each, 0f), ownTimerOther))
+            ownTimerOther = true;
+
+        if (ownTimerOther)
+        {
+            ImGui.SetNextItemWidth(ImGui.GetFontSize() * 6f);
+            if (ImGui.InputInt("minutes##own", ref countdownMinutes))
+                countdownMinutes = Math.Clamp(countdownMinutes, 1, 10080);
+        }
+
+        var half = (ImGui.GetContentRegionAvail().X - spacing) / 2f;
+        if (Theme.Button("Start timer##own", new Vector2(half, 0f)))
         {
             var name = countdownName.Trim();
             config.Countdowns.Add(new Countdown
@@ -250,9 +366,12 @@ public sealed partial class MapSidebarWindow
                 Minutes = countdownMinutes, Ends = UnixNow + (countdownMinutes * 60L),
             });
             countdownName = string.Empty;
+            ownTimerOpen = false;
             saveConfig();
         }
 
-        ImGui.TreePop();
+        ImGui.SameLine();
+        if (Theme.Button("Cancel##own", new Vector2(half, 0f)))
+            ownTimerOpen = false;
     }
 }

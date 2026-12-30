@@ -108,45 +108,34 @@ public sealed partial class MapSidebarWindow
         }
 
         MenuTitle($"Timer: {name}");
-        RenameBox(key);
-        ImGui.Spacing();
-        var tab = TabRow("timer", "Remind", "Show");
+        var tab = TabRow("timer", "Warning", "Reminder", "Show");
         if (tab == 0)
         {
-            var remind = Reminds(key);
-            if (ImGui.Checkbox("Remind me", ref remind))
-            {
-                SetReminds(key, remind);
-                options = OptionsFor(key);
-            }
-
-            static string Lead(int minutes) => minutes == 0 ? "When it happens" : $"{minutes} min before";
-            ImGui.SetNextItemWidth(ImGui.GetFontSize() * 10f);
-            if (Chevrons.BeginCombo("##lead", Lead(options.Before)))
-            {
-                foreach (var minutes in LeadChoices)
-                {
-                    if (!ImGui.Selectable(Lead(minutes), minutes == options.Before))
-                        continue;
-
-                    options.Before = minutes;
-                    changed = true;
-                }
-
-                ImGui.EndCombo();
-            }
-
-            ImGui.TextColored(Theme.Muted, "Tell me by");
-            ImGui.Separator();
-            Box("Message on screen", options.Screen, v => options.Screen = v);
-            Box("Chat message", options.Chat, v => options.Chat = v);
-            Box("Sound", options.Sound, v => options.Sound = v);
+            DrawWarnChoices(key);
+            options = OptionsFor(key);
+        }
+        else if (tab == 1)
+        {
+            DrawReminderBox(key);
+            options = OptionsFor(key);
         }
         else
         {
+            Looks.Section("Name", "what it's called", "Aa");
+            RenameBox(key);
+            Looks.End();
+            Looks.Section("Show", "where it appears", "1:27");
             Box("In the Lantern window", options.InPanel, v => options.InPanel = v);
             Box("On the Timers row", options.OnRow, v => options.OnRow = v);
             Box("On the sky card", options.OnCard, v => options.OnCard = v);
+            Looks.End();
+            if (key == "retainer")
+            {
+                Looks.Next = new() { Colour = Theme.Pink };
+                Looks.Section("Summoning bell", "where to take you", "bell");
+                DrawBellChoice();
+                Looks.End();
+            }
         }
 
         if (changed)
@@ -155,12 +144,13 @@ public sealed partial class MapSidebarWindow
             saveConfig();
         }
 
-        if (key == "retainer")
-            DrawBellChoice();
+        if (MenuFoot("Puts this tab back as it started"))
+            UsualTimer(key, tab);
 
         ImGui.Separator();
         var remove = ImGui.MenuItem("Remove this timer");
         plain?.Dispose();
+        Hint.MenuRow();
         ImGui.EndPopup();
         return remove;
     }
@@ -196,9 +186,14 @@ public sealed partial class MapSidebarWindow
         ImGui.BeginGroup();
         for (var i = 0; i < rows.Count; i++)
         {
+            var first = ImGui.GetWindowDrawList().VtxBuffer.Size;
             PanelLine($"{rows[i].Name}  {rows[i].Value}", config.StripNameColour ?? PanelText, "status", "Status line");
+            WarnRowWords(i, first, ImGui.GetColorU32(config.StripNameColour ?? PanelText));
             if (ImGui.IsItemHovered() && ImGui.IsMouseReleased(ImGuiMouseButton.Right))
                 stripPicked = stripKeys[i];
+            var (from, size) = (ImGui.GetItemRectMin(), ImGui.GetItemRectSize());
+            WarnRowUnder(i, from, size);
+            WarnRowOver(i, from, size);
         }
 
         ImGui.EndGroup();
@@ -211,6 +206,7 @@ public sealed partial class MapSidebarWindow
         using var usual = Fonts.Plain();
         DrawStripMenu();
         usual?.Dispose();
+        Hint.MenuRow();
         ImGui.EndPopup();
     }
 }
