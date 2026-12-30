@@ -67,7 +67,8 @@ jobs:
 
           # A section for this version in CHANGELOG.md replaces the commit titles.
           if [ -f CHANGELOG.md ]; then
-            NOTES=$(awk -v h="## ${NEXT%.0}" '{ sub(/\r$/, "") } $0 == h { on = 1; next } /^## / { on = 0 } on && /^- /' CHANGELOG.md)
+            # "### Category" headings come through in bold, with a gap before each.
+            NOTES=$(awk -v h="## ${NEXT%.0}" '{ sub(/\r$/, "") } $0 == h { on = 1; next } /^## / { on = 0 } on && /^### / { if (n++) print ""; print "**" substr($0, 5) "**" } on && /^- / { print; n++ }' CHANGELOG.md)
             if [ -n "$NOTES" ]; then LOG="$NOTES"; fi
           fi
 
@@ -84,6 +85,8 @@ jobs:
         env:
           CHANGELOG: ${{ steps.v.outputs.changelog }}
         run: |
+          # The installer shows plain text, so the bold marks come off.
+          CHANGELOG="${CHANGELOG//\*\*/}"
           jq --arg c "$CHANGELOG" '.Changelog = $c' "$PLUGIN.json" > manifest.tmp
           mv manifest.tmp "$PLUGIN.json"
 
@@ -132,6 +135,7 @@ jobs:
         run: |
           git fetch origin "$BRANCH"
           git checkout -B "$BRANCH" "origin/$BRANCH"
+          CHANGELOG="${CHANGELOG//\*\*/}"
           # Name, short description, description and tags come from the plugin's own manifest, so they never go stale.
           jq --arg v "$VERSION" --arg c "$CHANGELOG" --argjson t "$(date +%s)" --slurpfile m "$PLUGIN.json" \
             '.[0].AssemblyVersion = $v | .[0].Changelog = $c | .[0].LastUpdate = $t

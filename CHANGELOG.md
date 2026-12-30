@@ -1,69 +1,93 @@
 # Changelog
 
 The section for the version being released is what appears on the GitHub release, in the plugin installer and on Discord.
+Group each version's lines under `### Category` headings (NPCs, Combat and hunting, Appearance and so on).
 
 ## 1.0.5
 
-- Right-click anything with a tooltip to hide that tooltip, and again to show it. Settings lists them so you can turn them back on.
+### NPCs
+
 - People the game's map files place but the quest data leaves out (chocobo keepers, delivery moogles and the like) are now listed.
-- Hunting for an item now hunts every monster in the zone that drops it, including hunts Will-o-Worker passes over.
-- Farming moves on from an empty camp after up to 2 seconds instead of 5.
-- Lantern waits while you move, jump or press a hotbar button, then carries on; how long it waits is in Settings, under Travel.
-- A better respawn guess for monsters not timed yet, based on their level.
 - NPCs who take you somewhere (chocobo keepers, ferry hands and the like) have their own "Travel" row under NPCs.
 - FATEs, card players and shops you haven't unlocked sit under "Not unlocked" in their lists, each saying what unlocks it.
-- Monster spots for hunting log monsters that had none, mostly in Central Shroud, East Shroud and Outer La Noscea (from Hunty).
 - NPCs the game's map files never place are no longer listed, unless your quest, a running event or their actually being there says otherwise.
-- Right-click menus that change how something looks now open with a live preview, and have Reset to default and Close buttons.
-- Timers can warn you when little time is left: right-click one and pick how long before, a background animation (flash, border, glow, stripes, sparkle, embers and more) and a text effect (pulse, rainbow, wave, bounce and more), with your own speed and colour, on the Timers list and the sky card
-- Custom deliveries have their own settings section, and vsatisfy shows in the ready check
 - NPCs who are only there for quests are now listed by your own quest history: while a quest of theirs is open to you or on its current step, across the whole zone.
 - NPCs who arrive or leave as an area's story goes on are listed by how far you are in it.
 - Seasonal event NPCs and shops are only listed while their event is running.
-- Settings are easier to get around: each page lists its sections down the side and shows one at a time
-- Respawn timers have their own settings section for size, colours and border
-- Lists to show are icon tiles now; right-click one to give it your own icon
-- Colours are picked the same way everywhere, with a few one-click ones; the respawn ring look is in the right-click menus too
-- The right-click appearance menus are split into titled boxes that show which part you are changing
-- Appearance lists every text and border with all its settings and an on/off switch
-- Unticking a monster while it is being farmed takes it out of the farm
-- A monster found by searching for one of its drops is hunted for that item instead of by kills
-- Farming heads for the spot where one is most likely to be up, going by respawn timers
-- Players stays out of the search results
 - NPCs who only appear for quests are left off a whole zone at once, unless your quest, a marker or your own visit shows they're there
 - NPCs with a quest marker are confirmed across the whole zone
 - Once you've seen a named NPC, they're marked where they are; spare copies of them are dropped
 - A question mark beside NPCs who might not be there, until you've seen them
 - A character who turns up in several places is shown only where your current quest or one you can pick up puts them
 - NPCs the game isn't showing are dropped from the lists and map once you've stood within 15 yalms of their spot
+
+### Combat and hunting
+
+- Hunting for an item now hunts every monster in the zone that drops it, including hunts Will-o-Worker passes over.
+- Farming moves on from an empty camp after up to 2 seconds instead of 5.
+- A better respawn guess for monsters not timed yet, based on their level.
+- Monster spots for hunting log monsters that had none, mostly in Central Shroud, East Shroud and Outer La Noscea (from Hunty).
+- Unticking a monster while it is being farmed takes it out of the farm
+- A monster found by searching for one of its drops is hunted for that item instead of by kills
+- Farming heads for the spot where one is most likely to be up, going by respawn timers
+- Respawn rings show for monsters not timed yet, with the countdown under each
+- Handing hunt bills to Henchman no longer lets it discard the ones you picked up today
+- Ticked hunt bills reach Henchman again after it has updated or been switched off and on
+
+### Gathering and Toolbox
+
+- Custom deliveries have their own settings section, and vsatisfy shows in the ready check
+- Gathering for a treasure map uses the reveal skill, and works each node’s shards when there is no map, so new nodes keep coming
+- Right-click the Toolbox bar for its settings
+- A setting to hide finished Toolbox rows until they are available again (under "Toolbox")
+- Treasure maps in the Toolbox: pick one and go gathering for it; the row flashes when one can be gathered (can be turned off)
+
+### Timers
+
+- Timers can warn you when little time is left: right-click one and pick how long before, a background animation (flash, border, glow, stripes, sparkle, embers and more) and a text effect (pulse, rainbow, wave, bounce and more), with your own speed and colour, on the Timers list and the sky card
+- Timers are easier to read: one card each, soonest first
+
+### Appearance
+
+- Right-click menus that change how something looks now open with a live preview, and have Reset to default and Close buttons.
+- Respawn timers have their own settings section for size, colours and border
+- Lists to show are icon tiles now; right-click one to give it your own icon
+- Colours are picked the same way everywhere, with a few one-click ones; the respawn ring look is in the right-click menus too
+- The right-click appearance menus are split into titled boxes that show which part you are changing
+- Appearance lists every text and border with all its settings and an on/off switch
+
+### Windows and settings
+
+- Right-click anything with a tooltip to hide that tooltip, and again to show it. Settings lists them so you can turn them back on.
+- Settings are easier to get around: each page lists its sections down the side and shows one at a time
+- Players stays out of the search results
 - Search suggestions stay showing when a name is typed in full
 - Everything in the Lantern window has a tooltip
 - The Lantern window shows one card per ticked target, and cards are a shade apart from the darker background
-- Respawn rings show for monsters not timed yet, with the countdown under each
 - The Lantern window on the map is laid out in cards, can be made small while a job runs, and each ticked item can be unticked on its own
 - While a job is running, another can be added to a list to start after it
 - Past runs can be filtered, searched and deleted
 - Settings are regrouped into seven tabs, with switches for the new things
 - All sounds are off until you turn them on in their own settings; ones that were on have been switched off
-- Gathering for a treasure map uses the reveal skill, and works each node’s shards when there is no map, so new nodes keep coming
-- In a FATE your pixel self plants a war banner that fills as the FATE goes
 - An open list is boxed in, so it is clear what belongs to it
-- Timers are easier to read: one card each, soonest first
 - The list and Lantern can be unlocked from the map and kept open when it is closed (right-click the swap sides button)
-- A job handed to another plugin is picked up again after Lantern reloads, so Stop still reaches it
 - Right-click the settings cog to reset the settings window’s position or the button’s place
-- Right-click the Toolbox bar for its settings
-- Handing hunt bills to Henchman no longer lets it discard the ones you picked up today
-- A setting to hide finished Toolbox rows until they are available again (under "Toolbox")
+- The Lantern window can untick one group, or everything
+
+### While you play
+
+- Lantern waits while you move, jump or press a hotbar button, then carries on; how long it waits is in Settings, under Travel.
+- A job handed to another plugin is picked up again after Lantern reloads, so Stop still reaches it
+- Walking uses vnavmesh by default, which stops less often; pick MappingTheRealm under "Walk with" in Settings
+
+### Pixel self
+
+- In a FATE your pixel self plants a war banner that fills as the FATE goes
 - Your pixel self crafts at an anvil, bursts with a new level and staggers under boxes when your bags are full
-- Treasure maps in the Toolbox: pick one and go gathering for it; the row flashes when one can be gathered (can be turned off)
 - Your pixel self plays cards at a desk during Triple Triad, cheering a win and flipping the table on a loss
 - While another plugin has a job, your pixel self carries a parcel with that plugin’s icon
 - Your pixel self mines, chops and fishes with more going on, and cheers "Success!" over a landed fish
 - Your pixel self’s fights have the monster in front, blows both ways, and "Victory!" or "Defeat"
-- Ticked hunt bills reach Henchman again after it has updated or been switched off and on
-- The Lantern window can untick one group, or everything
-- Walking uses vnavmesh by default, which stops less often; pick MappingTheRealm under "Walk with" in Settings
 
 ## 1.0.4
 
