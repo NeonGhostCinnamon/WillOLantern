@@ -49,6 +49,9 @@ public sealed class NodeWatch
         this.log = log;
     }
 
+    /// <summary>What Gather is after, for the stuck report; set up by Gather.</summary>
+    public Func<string> Seeking { get; set; } = () => string.Empty;
+
     /// <summary>Asks to leave the node; done once no swing is under way.</summary>
     public void Leave(string why)
     {
@@ -127,6 +130,7 @@ public sealed class NodeWatch
         log.Warning("[NodeStuck] Stuck: on a node with no window for {0:0} s. Zone {1}, job {2}, at {3}. Node {4} ({5}), your level {6}.",
             (now - noWindowSince) / 1000.0, clientState.TerritoryType, player?.ClassJob.RowId ?? 0, player?.Position ?? default,
             node?.Name.TextValue ?? "none", node?.BaseId ?? 0, player?.Level ?? 0);
+        log.Warning("[NodeStuck] After: {0}.", Seeking());
         log.Warning("[NodeStuck] Gathering: {0}. GatheringMasterpiece: {1}. SelectYesno: {2}.", State("Gathering"),
             State("GatheringMasterpiece"), State("SelectYesno"));
         log.Warning("[NodeStuck] Flags: {0}.", string.Join(", ", Enum.GetValues<ConditionFlag>().Where(f => condition[f]).Distinct()));

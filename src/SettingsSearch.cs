@@ -11,7 +11,7 @@ internal static class SettingsSearch
     {
         ["setup"] = "Needed|Zone mesh|Zone mesh ready|Zone mesh still building|Optional|Combat plugin|TextAdvance|Custom deliveries|vsatisfy|Gathering hand-off|Fishing hand-off|Third-party plugins aren't checked by Dalamud. Add them at your own risk.|Your character|Miner, botanist and fisher gearsets|All saved.|Lantern can't switch to a job without one.|Bags|Bags have room|Bags are full|Get|When needed|Off|Copy repository|Paste it in /xlsettings, Experimental, Custom Plugin Repositories|Source code",
         ["updates"] = "Check for updates when the plugin loads|Also say so in chat when there is one|Show what's new after an update|What's new|Check now|Open on GitHub|Offer Will-o-Patchwisp when updating|Show the + on the quickbar|Test: pretend an update is available",
-        ["share"] = "Copy settings code|Copied. Chat commands and your webhook are left out.|Paste a settings code|Import (replaces your settings)|Copy bug report|Copied Lantern's recent log lines. Read them over before you post them.",
+        ["share"] = "Copy settings code|Copied. Chat commands and your webhook are left out.|Paste a settings code|Import (replaces your settings)|Copy bug report|Copied Lantern's recent log lines. Read them over before you post them.|Send problem reports to the developer|NPC logging|Send bug report",
         ["history"] = "Show|Search runs|Delete all|No finished runs yet. Runs over 10 seconds are kept.",
         ["automation"] = "Turn on automation|Farm, Gather, Fish, FATEs, walking, repairs and hand-off|banned",
         ["toolbox"] = "Hide finished Toolbox rows until they're available again|Hunt bills, allied society quests, Fashion report and treasure maps.",

@@ -3,6 +3,20 @@
 The section for the version being released is what appears on the GitHub release, in the plugin installer and on Discord.
 Group each version's lines under `### Category` headings (NPCs, Combat and hunting, Appearance and so on).
 
+## 1.0.6
+
+### Problem reports
+
+- You can choose to send Lantern's warnings and errors to the developer (under Share your settings). It is off unless you switch it on, and character, player and world names are taken out first.
+- NPC logging is a separate switch, off unless you turn it on. It sends notes about NPCs that were or weren't where Lantern expected, to help fix the NPC lists.
+- When Lantern has logged a warning or error, you can describe what happened under Share your settings and send it with the log lines.
+- Copy bug report takes those names out too.
+
+### Timers
+
+- Click a timer under the sky card to go to what it counts down to (you can switch this off in settings).
+- The Firmament Fête timer stops after the run's last session, and no longer alerts twice for the same Fête.
+
 ## 1.0.5
 
 ### NPCs

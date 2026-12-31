@@ -38,7 +38,7 @@ public sealed class Extras : IDisposable
     {
         nameof(Configuration.AutomationOn),
         "DiscordWebhook", "HandedPlugin", "HandedStop", "HandedJob", "HandedGame", "CombatStartCommand", "CombatStopCommand", "GatherCommand", "HuntCommand", "FishCommand",
-        "TurnedOn", "TurnedOnSession", "HuntTold", "RunHistory", "Selection",
+        "TurnedOn", "TurnedOnSession", "HuntTold", "RunHistory", "Selection", "SendReports", "SendNpcNotes", "InstallId",
     };
 
     private static readonly HttpClient Web = new() { Timeout = TimeSpan.FromSeconds(10) };
@@ -187,6 +187,9 @@ public sealed class Extras : IDisposable
         }
     }
 
+    /// <summary>Takes names out of a log line; set up by the plugin.</summary>
+    public Func<string, string?> Clean { get; set; } = line => line;
+
     /// <summary>Lantern's recent log lines, for a bug report.</summary>
     public string Report()
     {
@@ -196,9 +199,8 @@ public sealed class Extras : IDisposable
             using var stream = new FileStream(Path.Combine(root, "dalamud.log"), FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
             stream.Seek(Math.Max(0, stream.Length - 2_000_000), SeekOrigin.Begin);
             using var reader = new StreamReader(stream);
-            var profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
             var lines = reader.ReadToEnd().Split('\n').Where(l => l.Contains("[WillOLantern]")).TakeLast(250)
-                .Select(l => l.TrimEnd('\r').Replace(profile, "~", StringComparison.OrdinalIgnoreCase));
+                .Select(Clean).OfType<string>();
             return $"Will-o-Lantern {UpdateChecker.Shown}\n" + string.Join("\n", lines);
         }
         catch (Exception ex)

@@ -466,6 +466,7 @@ public sealed partial class SettingsWindow : IDisposable
     private void DrawSkyCardSettings()
     {
         Check("Show the sky card at the top of the list##skysection", config.SkyCard, v => config.SkyCard = v);
+        Check("Click a timer under the card to go to what it's for", config.StripClickGoes, v => config.StripClickGoes = v);
         if (config.SkyCard)
             SkyCardOptions?.Invoke();
     }
@@ -1674,6 +1675,9 @@ public sealed partial class SettingsWindow : IDisposable
 
     /// <summary>Settings codes and the bug report; set up by the plugin.</summary>
     public Extras? Extras { get; set; }
+
+    /// <summary>Sends problem reports; set up by the plugin.</summary>
+    public Reporter? Reporter { get; set; }
     private string code = string.Empty;
     private string shareNote = string.Empty;
 
@@ -1776,7 +1780,40 @@ public sealed partial class SettingsWindow : IDisposable
 
         if (shareNote.Length > 0)
             ImGui.TextWrapped(shareNote);
+
+        if (Reporter == null || !Reporter.Available)
+            return;
+
+        ImGui.Spacing();
+        Note("Lantern counts installs with a random ID.");
+        Check("Send problem reports to the developer", config.SendReports, v => config.SendReports = v);
+        Note("When Lantern logs a warning or error, sends it with the lines before it and the version. Character, player and world names and your Free Company tag are taken out first.");
+
+        ImGui.Spacing();
+        if (Reporter.HasProblem)
+        {
+            ImGui.TextColored(Theme.Muted, "Lantern logged a problem. Say what happened. Leave names out.");
+            ImGui.InputTextMultiline("##bug", ref bug, 300, new System.Numerics.Vector2(-1f, ImGui.GetTextLineHeight() * 4f));
+            // No description, no report: only real problems are wanted.
+            var ready = bug.Trim().Length >= 15 && Reporter.Note != "Sending...";
+            ImGui.BeginDisabled(!ready);
+            if (Theme.Button("Send bug report"))
+                Reporter.SendNow(bug);
+
+            ImGui.EndDisabled();
+        }
+        else
+            Note("A bug report can be sent once Lantern has logged a warning or error.");
+
+        if (Reporter.Note.Length > 0)
+            ImGui.TextWrapped(Reporter.Note);
+
+        ImGui.Spacing();
+        Check("NPC logging", config.SendNpcNotes, v => config.SendNpcNotes = v);
+        Note("Helps with fixing the NPC lists: sends notes on which NPCs were or weren't where expected, with their zones and your quest steps. Character, player and world names and your Free Company tag are taken out first.");
     }
+
+    private string bug = string.Empty;
 
     /// <summary>Draws the sky card's options; the sidebar owns them.</summary>
     public Action? SkyCardOptions { get; set; }

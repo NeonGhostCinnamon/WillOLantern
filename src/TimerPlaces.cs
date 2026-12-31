@@ -29,6 +29,15 @@ public sealed partial class MapSidebarWindow
     private bool GoesSomewhere(string id) => id is "daily" or "jumbo" or "fashion" or "ocean" or "gc"
         || (!Manual && id is "gate" or "fete" or "retainer");
 
+    // A row under the card to the timer it stands for; the card's own rows go by their names.
+    private string PlaceFor(string key)
+    {
+        if (!key.StartsWith("row:", StringComparison.Ordinal))
+            return key;
+
+        return Array.IndexOf(TimerNames, key[4..]) switch { 4 => "daily", 5 => "gc", 8 => "ocean", _ => string.Empty };
+    }
+
     // Automation turned off: walking to people and monsters, and nothing else.
     private bool Manual => config.NoAutomation;
     private bool wasManual;
@@ -59,6 +68,7 @@ public sealed partial class MapSidebarWindow
                 GoToPerson(Company() == 1 ? LimsaUpper : Company() == 2 ? Gridania : Uldah, "Personnel Officer");
                 break;
             case "fete" when InFirmament():
+                switcher.Say?.Invoke("You're already in the Firmament.");
                 break;
             case "fete" when Plugin.PluginInterface.InstalledPlugins.Any(p => p.InternalName == "Lifestream" && p.IsLoaded):
                 StopAll();

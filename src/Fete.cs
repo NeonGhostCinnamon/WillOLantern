@@ -29,7 +29,8 @@ public sealed partial class MapSidebarWindow
             return TimeSpan.FromSeconds(-past);
 
         var next = config.FeteAt + (((past + FeteGap - 1) / FeteGap) * FeteGap);
-        return next >= config.FeteAt + (12 * FeteGap) ? null : TimeSpan.FromSeconds(next - UnixNow);
+        // The one read may have been a later session of the run, leaving fewer to count on.
+        return next >= config.FeteAt + ((13 - Math.Clamp(config.FeteSession, 1, 12)) * FeteGap) ? null : TimeSpan.FromSeconds(next - UnixNow);
     }
 
     private unsafe void FeteTick()
@@ -59,9 +60,16 @@ public sealed partial class MapSidebarWindow
                     continue;
 
                 var when = UnixNow + seconds;
-                if (Math.Abs(when - config.FeteAt) > 90)
+                // "less than 1 minute" is rougher than what was read before it: taken as a new time, it alerted twice.
+                if (lines[at].Contains("less than", StringComparison.OrdinalIgnoreCase) && Math.Abs(when - config.FeteAt) <= 180)
+                    return;
+
+                var count = Regex.Match(string.Join(" ", lines), @"Session (\d+)/12");
+                var session = count.Success ? int.Parse(count.Groups[1].Value) : 1;
+                if (Math.Abs(when - config.FeteAt) > 90 || session != config.FeteSession)
                 {
                     config.FeteAt = when;
+                    config.FeteSession = session;
                     saveConfig();
                     log.Information("[Alert] Next Fête read from the duty list: in {0} s ('{1}').", seconds, lines[at]);
                 }
@@ -87,13 +95,13 @@ public sealed partial class MapSidebarWindow
             return (hours * 3600) + (long.Parse(clock.Groups[2].Value) * 60) + long.Parse(clock.Groups[3].Value);
         }
 
-        // Otherwise in units, as "22h 31m" or "31 min".
+        // Otherwise in units, as "1d 19h 27m", "22h 31m" or "31 min".
         long total = 0;
         var found = false;
-        foreach (Match part in Regex.Matches(text, @"(\d+)\s*(h(?:ours?|rs?)?|m(?:in(?:ute)?s?)?|s(?:ec(?:ond)?s?)?)(?![a-z])", RegexOptions.IgnoreCase))
+        foreach (Match part in Regex.Matches(text, @"(\d+)\s*(d(?:ays?)?|h(?:ours?|rs?)?|m(?:in(?:ute)?s?)?|s(?:ec(?:ond)?s?)?)(?![a-z])", RegexOptions.IgnoreCase))
         {
             var unit = char.ToLowerInvariant(part.Groups[2].Value[0]);
-            total += long.Parse(part.Groups[1].Value) * (unit == 'h' ? 3600 : unit == 'm' ? 60 : 1);
+            total += long.Parse(part.Groups[1].Value) * (unit == 'd' ? 86400 : unit == 'h' ? 3600 : unit == 'm' ? 60 : 1);
             found = true;
         }
 

@@ -65,7 +65,7 @@ public sealed partial class Gather
         this.targetManager = targetManager;
         this.gameGui = gameGui;
         this.data = data;
-        Node = new NodeWatch(gameGui, condition, clientState, objectTable, targetManager, log);
+        Node = new NodeWatch(gameGui, condition, clientState, objectTable, targetManager, log) { Seeking = Seeking };
     }
 
     /// <summary>Leaving a node, and noticing being stranded on one.</summary>
@@ -102,6 +102,11 @@ public sealed partial class Gather
 
     /// <summary>The amount asked of <see cref="Wanted"/>.</summary>
     public int Amount => targets.Where(t => !Done(t)).Select(t => t.Amount).FirstOrDefault();
+
+    // For a problem report: each ticked item with how far along it is.
+    private string Seeking() => !Active ? "nothing; Lantern isn't gathering"
+        : targets.Count == 0 ? "whatever the node offers"
+        : string.Join(", ", targets.Select(t => $"{data.GetExcelSheet<Item>().GetRowOrDefault(t.Item)?.Name.ExtractText()} ({t.Item}) {SessionStats.Carried(t.Item) - t.Had} of {t.Amount}"));
 
     /// <summary>Changes how many of a ticked item to get while running.</summary>
     public void SetAmount(uint item, int amount)

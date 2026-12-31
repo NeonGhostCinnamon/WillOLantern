@@ -24,6 +24,7 @@ public sealed class Plugin : IDalamudPlugin
     private readonly WelcomeWindow welcome;
     private readonly IClientState clientState;
     private readonly Extras extras;
+    private readonly Reporter reporter;
     private readonly Farm farm;
     private readonly Gather gather;
     private readonly Fish fish;
@@ -67,6 +68,9 @@ public sealed class Plugin : IDalamudPlugin
             config.LookShortened = true;
             pluginInterface.SavePluginConfig(config);
         }
+
+        // Early, so problems while the rest loads are seen too.
+        reporter = new Reporter(pluginInterface, config, objectTable, log);
 
         // The old usual wait for an untimed monster was too short; one you chose yourself is left alone.
         if (config.RespawnSeconds == 90)
@@ -134,6 +138,8 @@ public sealed class Plugin : IDalamudPlugin
         sidebar.Extras = extras;
         sidebar.Patrol = new Patrol(navigation, objectTable, dataManager, clientState, log);
         settings.Extras = extras;
+        settings.Reporter = reporter;
+        extras.Clean = reporter.Clean;
         settings.Alarms = () => sidebar.DrawAlarms();
         settings.TimerWarnings = () => sidebar.DrawTimerWarnings();
         settings.SkyCardOptions = () => sidebar.DrawSkyCardOptions();
@@ -219,6 +225,7 @@ public sealed class Plugin : IDalamudPlugin
         }
 
         Hint.FrameStart();
+        reporter.Tick();
         seen.Tick();
         huntAlert.Tick();
         timedAlert.Tick();
@@ -283,6 +290,7 @@ public sealed class Plugin : IDalamudPlugin
         settings.Dispose();
         sidebar.Dispose();
         extras.Dispose();
+        reporter.Dispose();
         MapSidebarWindow.DisposeParcelIcons();
         combat.Dispose();
         seen.Save();

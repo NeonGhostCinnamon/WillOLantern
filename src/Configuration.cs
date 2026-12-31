@@ -247,6 +247,8 @@ public sealed class Configuration : IPluginConfiguration
 
     /// <summary>When the next Firmament Fête was, as last read in the Firmament.</summary>
     public long FeteAt { get; set; }
+    /// <summary>Which of the run's twelve Fêtes FeteAt is.</summary>
+    public int FeteSession { get; set; } = 1;
 
     public uint BellZone { get; set; }
     public System.Numerics.Vector3 BellSpot { get; set; }
@@ -498,6 +500,7 @@ public sealed class Configuration : IPluginConfiguration
     public int StripWas { get; set; }
     public int StripWithin { get; set; }
     public bool StripSoonestFirst { get; set; }
+    public bool StripClickGoes { get; set; } = true;
     public bool StripWeather { get; set; } = true;
     public int StripSize { get; set; } = 100;
     public System.Numerics.Vector4? StripNameColour { get; set; }
@@ -581,6 +584,16 @@ public sealed class Configuration : IPluginConfiguration
     public bool KeepTodaysBills { get; set; } = true;
     public bool PickUpHandoff { get; set; } = true;
     public string DiscordWebhook { get; set; } = string.Empty;
+
+    /// <summary>Send warnings and errors to the developer. Off until you say so.</summary>
+    public bool SendReports { get; set; }
+
+    /// <summary>Send notes on NPCs that were or weren't where expected.</summary>
+    public bool SendNpcNotes { get; set; }
+
+    /// <summary>A random ID made once for this install, so it counts once and its reports can be matched up.</summary>
+    public string InstallId { get; set; } = string.Empty;
+
     public List<RunRecord> RunHistory { get; set; } = new();
     public int GearStopPercent { get; set; }
     public uint FoodItem { get; set; }

@@ -615,6 +615,12 @@ public sealed partial class MapSidebarWindow
             var overStrip = ImGui.IsItemHovered();
             if (ImGui.IsItemActivated() && meHere && !cardMoving && Over(true, meShown, meSize))
                 PetGrab(meShown);
+            // A click on a timer goes to what it counts down to (your pixel self, standing on a row, comes first).
+            var rowUnder = (int)MathF.Floor((ImGui.GetMousePos().Y - strip.Y - (pad / 2f)) / stripLine);
+            var placed = rowUnder >= 0 && rowUnder < stripKeys.Count ? PlaceFor(stripKeys[rowUnder]) : string.Empty;
+            var goes = config.StripClickGoes && !cardMoving && GoesSomewhere(placed);
+            if (goes && ImGui.IsItemActivated() && !(meHere && Over(true, meShown, meSize)))
+                GoToTimer(placed);
             // The row under the mouse is the one its menu can rename.
             if (overStrip && ImGui.IsMouseReleased(ImGuiMouseButton.Right))
             {
@@ -627,7 +633,7 @@ public sealed partial class MapSidebarWindow
             {
                 var rowAt = (int)MathF.Floor((ImGui.GetMousePos().Y - strip.Y - (pad / 2f)) / stripLine);
                 Hint.Text(rowAt >= 0 && rowAt < stripKeys.Count
-                    ? $"{UsualName(stripKeys[rowAt])}\nRight-click to change it"
+                    ? $"{UsualName(stripKeys[rowAt])}\n{(goes ? "Click to go there, right-click to change it" : "Right-click to change it")}"
                     : "Right-click to change the timers");
             }
             MenuDock.Next();
