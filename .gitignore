@@ -23,6 +23,4 @@ Thumbs.db
 latest.zip
 
 # Report server
-server/node_modules/
-server/.wrangler/
-server/.dev.vars
+server/
