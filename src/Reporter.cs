@@ -10,6 +10,7 @@ using System.Threading.Tasks;
 using Dalamud.Game.ClientState.Objects.SubKinds;
 using Dalamud.Plugin;
 using Dalamud.Plugin.Services;
+using Lumina.Excel.Sheets;
 using Newtonsoft.Json;
 
 namespace MapSidebar;
@@ -43,6 +44,7 @@ public sealed class Reporter : IDisposable
     // Everyone seen since loading, kept in memory only, to be struck out of anything sent.
     private readonly HashSet<string> players = new();
     private readonly HashSet<string> words = new();
+    private readonly Regex? worlds;
     private readonly object gate = new();
     private readonly Queue<string> recent = new();
     private readonly HashSet<string> sent = new();
@@ -56,11 +58,16 @@ public sealed class Reporter : IDisposable
     private long readAt;
     private Task reading = Task.CompletedTask;
 
-    public Reporter(IDalamudPluginInterface pluginInterface, Configuration config, IObjectTable objects, IPluginLog log)
+    public Reporter(IDalamudPluginInterface pluginInterface, Configuration config, IObjectTable objects, IDataManager data, IPluginLog log)
     {
         this.config = config;
         this.objects = objects;
         this.log = log;
+        var names = data.GetExcelSheet<World>().Where(w => w.IsPublic).Select(w => w.Name.ExtractText())
+            .Concat(data.GetExcelSheet<WorldDCGroupType>().Select(d => d.Name.ExtractText()))
+            .Where(n => n.Length > 2).Distinct().Select(Regex.Escape).ToList();
+        if (names.Count > 0)
+            worlds = new Regex($@"(?<!\w)(?:{string.Join("|", names)})(?!\w)");
         // Random, and nothing to do with the character or the account.
         if (config.InstallId.Length != 32)
         {
@@ -123,7 +130,7 @@ public sealed class Reporter : IDisposable
     public string? Clean(string line)
     {
         lock (gate)
-            return ReportText.Clean(line, players, words);
+            return ReportText.Clean(line, players, words, worlds);
     }
 
     private void Read()

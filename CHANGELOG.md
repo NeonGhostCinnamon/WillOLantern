@@ -3,6 +3,24 @@
 The section for the version being released is what appears on the GitHub release, in the plugin installer and on Discord.
 Group each version's lines under `### Category` headings (NPCs, Combat and hunting, Appearance and so on).
 
+## 1.0.7
+
+### Walking and travel
+
+- Once you arrive somewhere, moving away no longer walks you back.
+- Walks to a summoning bell or a society have Pause and Stop.
+
+### Toolbox and shopping
+
+- Pause now holds while you are buying or picking up hunt bills.
+- Stop stays on the window after you arrive to buy something.
+- Starting something else, such as Move to or farming, cancels buying and bill pick-up.
+
+### Reports and privacy
+
+- The ? window asks politely to turn on logging while it is off.
+- Every world and data centre name is taken out of anything sent, not only your own.
+
 ## 1.0.6
 
 ### Problem reports

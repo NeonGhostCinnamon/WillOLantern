@@ -58,7 +58,8 @@ public sealed partial class MapSidebarWindow
         {
             if (!pressing || !(farm.Name != null && !farm.Paused || Fates.Active && !Fates.Paused
                     || gather.Active && !gather.Paused || fish.Active && !fish.Paused || attune.Active && !attune.Paused
-                    || navigation.Destination != null))
+                    || navigation.Travelling
+                    || Patrol.Active || repairing.Active || purchase != null || boards != null))
                 return;
 
             yielding = true;

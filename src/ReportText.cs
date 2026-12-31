@@ -16,7 +16,7 @@ public static class ReportText
     private static readonly Regex AtWorld = new(@"@[A-Z][a-z]+\b");
 
     /// <summary>The line as it may be sent, or null if it should be left out altogether.</summary>
-    public static string? Clean(string line, IEnumerable<string> players, IEnumerable<string> words)
+    public static string? Clean(string line, IEnumerable<string> players, IEnumerable<string> words, Regex? worlds = null)
     {
         if (Typed.IsMatch(line))
             return null;
@@ -27,6 +27,9 @@ public static class ReportText
         foreach (var name in players.Where(n => n.Length > 2).OrderByDescending(n => n.Length))
             line = line.Replace(name, "<player>", StringComparison.OrdinalIgnoreCase);
         line = AtWorld.Replace(line, "@<world>");
+        // Every world and data centre, not only yours.
+        if (worlds != null)
+            line = worlds.Replace(line, "<world>");
         // Your world and Free Company tag: whole words only, as some are also ordinary parts of words.
         foreach (var word in words.Where(w => w.Length > 1))
             line = Regex.Replace(line, $@"(?<!\w){Regex.Escape(word)}(?!\w)", "<hidden>");

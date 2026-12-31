@@ -70,7 +70,7 @@ public sealed class Plugin : IDalamudPlugin
         }
 
         // Early, so problems while the rest loads are seen too.
-        reporter = new Reporter(pluginInterface, config, objectTable, log);
+        reporter = new Reporter(pluginInterface, config, objectTable, dataManager, log);
 
         // The old usual wait for an untimed monster was too short; one you chose yourself is left alone.
         if (config.RespawnSeconds == 90)

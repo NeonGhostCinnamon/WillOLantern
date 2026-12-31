@@ -2141,6 +2141,7 @@ public sealed partial class MapSidebarWindow
             return;
 
         stoppedHere = true;
+        DropShopping();
         StopAll();
         queue.Clear();
         queueRunning = false;
@@ -2166,6 +2167,7 @@ public sealed partial class MapSidebarWindow
         queue.Clear();
         queueRunning = false;
         stoppedHere = true;
+        DropShopping();
         farm.Stop();
         gather.Stop();
         fish.Stop();
@@ -3968,6 +3970,7 @@ public sealed partial class MapSidebarWindow
             SuggestHandoff(config.GatherOrder, "gather");
 
         stoppedHere = true;
+        DropShopping();
         farm.Stop();
         gather.Stop();
         fish.Stop();
@@ -4242,6 +4245,7 @@ public sealed partial class MapSidebarWindow
             return;
 
         stoppedHere = true;
+        DropShopping();
         farm.Stop();
         gather.Stop();
         fish.Stop();
@@ -4252,6 +4256,13 @@ public sealed partial class MapSidebarWindow
         navStatus = navigation.MoveTo(group);
         movingGroup = navigation.Busy ? group : null;
         movePaused = false;
+    }
+
+    // Going somewhere else gives up on buying and bill pick-up, which would otherwise walk you back.
+    private void DropShopping()
+    {
+        purchase = null;
+        boards = null;
     }
 
     // Favourites still to farm, one after another.
@@ -4382,6 +4393,7 @@ public sealed partial class MapSidebarWindow
         }
 
         stoppedHere = true;
+        DropShopping();
         gather.Stop();
         fish.Stop();
         Fates.Stop();
@@ -4564,7 +4576,7 @@ public sealed partial class MapSidebarWindow
     // Pause and stop along the bottom while something runs.
     private void DrawPanelControls()
     {
-        var handed = Handing || Patrol.Active || repairing.Active || boards != null;
+        var handed = Handing || Patrol.Active || repairing.Active || boards != null || purchase != null;
         var job = farm.Name != null || gather.Active || fish.Active || attune.Active || Fates.Active || movingGroup != null;
         if (!job && !handed)
             return;
@@ -4645,7 +4657,10 @@ public sealed partial class MapSidebarWindow
         }
         else if (paused)
         {
+            // Carrying on with a walk keeps the shopping trip it belongs to.
+            var (buying, picking) = (purchase, boards);
             MoveTo(movingGroup!);
+            (purchase, boards) = (buying, picking);
         }
         else
         {

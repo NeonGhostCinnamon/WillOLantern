@@ -171,7 +171,7 @@ public sealed partial class MapSidebarWindow
             return;
         }
 
-        if (now - job.Acted < 700)
+        if (movePaused || now - job.Acted < 700)
             return;
 
         var from = job.From!;

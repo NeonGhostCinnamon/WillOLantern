@@ -49,7 +49,24 @@ public sealed class Navigation
     private float climbTo;
 
     /// <summary>Where the current route is going, with the ground height actually used.</summary>
-    public Vector3? Destination { get; private set; }
+    public Vector3? Destination
+    {
+        get => destination;
+        private set
+        {
+            destination = value;
+            ended = false;
+            idle.Reset();
+        }
+    }
+
+    private Vector3? destination;
+    // Set once the route has run out: you're there, and there is nothing left to carry on with.
+    private bool ended;
+    private readonly System.Diagnostics.Stopwatch idle = new();
+
+    /// <summary>True while there is still a trip to finish; a finished one is never walked again.</summary>
+    public bool Travelling => Destination != null && !ended;
 
     /// <summary>The route was given up because you stopped getting anywhere.</summary>
     public bool Stuck { get; private set; }
@@ -71,7 +88,7 @@ public sealed class Navigation
     public void Release()
     {
         held = false;
-        if (Destination is { } to)
+        if (Travelling && Destination is { } to)
             MoveNear(to);
     }
 
@@ -251,6 +268,14 @@ public sealed class Navigation
                 return;
             }
 
+            // Nothing being worked out or walked for a second: the trip is over.
+            if (mover.Running() || mover.Pathfinding())
+                idle.Reset();
+            else if (!idle.IsRunning)
+                idle.Start();
+            else if (idle.ElapsedMilliseconds > 1000)
+                ended = true;
+
             if (sinceTravelCheck.ElapsedMilliseconds > 2000 && mover.Running() && !condition[ConditionFlag.InCombat]
                 && Vector3.Distance(player.Position, destination) > Math.Max(config.MountDistance, 15))
             {
@@ -396,7 +421,7 @@ public sealed class Navigation
     {
         get
         {
-            try { return (held && Destination != null) || mountingUp != null || takingOff != null || mover.Pathfinding() || mover.Running(); }
+            try { return (held && Travelling) || mountingUp != null || takingOff != null || mover.Pathfinding() || mover.Running(); }
             catch (Exception) { return false; }
         }
     }

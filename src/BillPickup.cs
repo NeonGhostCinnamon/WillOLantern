@@ -139,7 +139,7 @@ public sealed partial class MapSidebarWindow
             return;
         }
 
-        if (now - boardActed < 900 || errand != null || travel != null || condition[ConditionFlag.BetweenAreas])
+        if (movePaused || now - boardActed < 900 || errand != null || travel != null || condition[ConditionFlag.BetweenAreas])
             return;
 
         if (clientState.TerritoryType != board.Territory)

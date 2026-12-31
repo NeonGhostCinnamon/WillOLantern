@@ -158,7 +158,7 @@ public sealed partial class MapSidebarWindow
                 if (here)
                 {
                     StopAll();
-                    navigation.MoveNear(tribe.At);
+                    WalkTo("the society", tribe.At);
                 }
                 else
                 {

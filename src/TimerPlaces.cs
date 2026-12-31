@@ -194,7 +194,7 @@ public sealed partial class MapSidebarWindow
         if (choice == 5 && config.BellZone != 0)
         {
             var at = config.BellSpot;
-            GoThere(config.BellZone, () => navigation.MoveNear(at));
+            GoThere(config.BellZone, () => WalkTo("the summoning bell", at));
             return;
         }
 
@@ -209,7 +209,7 @@ public sealed partial class MapSidebarWindow
         if (city == 0 && NearestBell() is { } near)
         {
             StopAll();
-            navigation.MoveNear(near);
+            WalkTo("the summoning bell", near);
             return;
         }
 
@@ -220,7 +220,7 @@ public sealed partial class MapSidebarWindow
         GoThere(city, () =>
         {
             if (NearestBell() is { } there)
-                navigation.MoveNear(there);
+                WalkTo("the summoning bell", there);
             else
                 switcher.Say?.Invoke("Couldn't find a summoning bell here.");
         });

@@ -10,72 +10,6 @@ namespace MapSidebar;
 /// <summary>A card shown once when the plugin is first installed, and again with what changed after an update.</summary>
 public sealed class WelcomeWindow
 {
-    // Newest first. Add an entry at the top with each release; only the top one is shown.
-    private static readonly (string Version, (FontAwesomeIcon Icon, string Head, string Text)[] Lines)[] Changes =
-    {
-        ("1.0.5", new[]
-        {
-            (FontAwesomeIcon.ShoePrints, "Walk with", "vnavmesh by default, or pick MappingTheRealm"),
-            (FontAwesomeIcon.Dragon, "Pixel fights", "Blows both ways, then victory or defeat"),
-            (FontAwesomeIcon.Fish, "Pixel gathering", "Ore, logs, and fish held up"),
-            (FontAwesomeIcon.Box, "Hand-off parcel", "Your pixel self carries the plugin’s icon"),
-            (FontAwesomeIcon.Flag, "FATE banner", "Fills with gold as the FATE goes"),
-            (FontAwesomeIcon.Clone, "Card games", "A desk and cards during Triple Triad"),
-            (FontAwesomeIcon.Map, "Treasure maps", "Pick one in the Toolbox and go gather it"),
-            (FontAwesomeIcon.Hammer, "Pixel moments", "Crafting, level ups and full bags"),
-            (FontAwesomeIcon.EyeSlash, "Finished rows", "Can hide until they are available again"),
-            (FontAwesomeIcon.Thumbtack, "Unlock", "Right-click the swap button to free it from the map"),
-            (FontAwesomeIcon.Eraser, "Unticking", "One group at a time, or everything"),
-        }),
-        ("1.0.4", new[]
-        {
-            (FontAwesomeIcon.Search, "Search", "Every gatherable item, in every zone"),
-            (FontAwesomeIcon.Leaf, "Gathering lists", "Icons and timers, hidden items included"),
-            (FontAwesomeIcon.MapMarkerAlt, "Faster gathering", "Flies to the nodes, bonus ones first"),
-            (FontAwesomeIcon.Magic, "Gathering skills", "Lantern reveals, boosts and collects for you"),
-            (FontAwesomeIcon.ExchangeAlt, "Backup item", "What to take while a hidden one is missing"),
-            (FontAwesomeIcon.MugHot, "Cordials", "Drunk between your lowest and highest GP"),
-            (FontAwesomeIcon.Fish, "Fishing", "WahTools takes it, bait and all"),
-            (FontAwesomeIcon.Share, "Hand-off", "Your whole list goes to the other plugin"),
-            (FontAwesomeIcon.Crosshairs, "Hunt bills", "Picks them up and takes you to each mark"),
-            (FontAwesomeIcon.Save, "Your ticks", "Back after a reload or a crash"),
-            (FontAwesomeIcon.LocationArrow, "Teleport", "Works without automation"),
-            (FontAwesomeIcon.ShoePrints, "Walking", "To fishing and gathering spots too"),
-        }),
-        ("1.0.3", new[]
-        {
-            (FontAwesomeIcon.Tshirt, "Fashion report", "This week's lists, in the Toolbox"),
-            (FontAwesomeIcon.Toolbox, "Toolbox", "Tools, now folded away until you want it"),
-            (FontAwesomeIcon.EyeSlash, "Your buttons", "Hide the ones you don't use"),
-            (FontAwesomeIcon.Dragon, "Instances", "Send in the monsters you find"),
-        }),
-        ("1.0.2", new[]
-        {
-            (FontAwesomeIcon.ArrowCircleUp, "Updates", "One click with Will-o-Patchwisp"),
-            (FontAwesomeIcon.Clock, "Sooner", "New versions are noticed within minutes"),
-        }),
-        ("1.0.1", new[]
-        {
-            (FontAwesomeIcon.Minus, "Duties", "Closes itself and stops what it's doing"),
-            (FontAwesomeIcon.EyeSlash, "Players", "Blacklisted people can be hidden"),
-            (FontAwesomeIcon.Smile, "Your pixel self", "Moves properly and fights random monsters"),
-            (FontAwesomeIcon.Heart, "Special thanks", "To the player who reported the blacklist"),
-        }),
-        ("1.0.0", new[]
-        {
-            (FontAwesomeIcon.ExclamationTriangle, "Automation", "Now off until you turn it on in Settings"),
-            (FontAwesomeIcon.CloudSun, "Sky card", "Time, weather, timers and alarms"),
-            (FontAwesomeIcon.Smile, "Your pixel self", "Dresses for your class and follows what you do"),
-            (FontAwesomeIcon.Lightbulb, "Lantern window", "A new look for the window on the map"),
-            (FontAwesomeIcon.Users, "Players", "Nearby, friends and Free Company"),
-            (FontAwesomeIcon.Scroll, "Quests and societies", "What you can pick up, and your allied societies"),
-            (FontAwesomeIcon.Coins, "Hunt bills and sights", "What's left today, and vistas ready now"),
-            (FontAwesomeIcon.Star, "FATEs and marks", "Filter FATEs; see what brings special ones out"),
-            (FontAwesomeIcon.LocationArrow, "Quick teleport", "With favourites, beside the search box"),
-            (FontAwesomeIcon.PaintBrush, "Appearance", "Your own fonts, new menus and a settings search"),
-        }),
-    };
-
     private static readonly (FontAwesomeIcon Icon, string Text)[] Steps =
     {
         (FontAwesomeIcon.Map, "Open your map"),
@@ -183,6 +117,7 @@ public sealed class WelcomeWindow
         if (Step("##stepplugins", FontAwesomeIcon.Plug, PluginsText(config.NoAutomation ? "Needed plugins" : "Optional and needed plugins"), true))
             settings.ShowSetup();
 
+        AskForLogging();
         ImGui.Spacing();
         ImGui.TextColored(Theme.AccentText, "Heads up");
         ImGui.TextWrapped(Configuration.AutomationWarning);
@@ -197,6 +132,53 @@ public sealed class WelcomeWindow
             config.NoAutomation = true;
             save();
         }
+    }
+
+    // What the request promises is never sent.
+    private static readonly string[] NotSaved =
+    {
+        "Your name or other players' names",
+        "Your server (world) or data centre",
+        "Your Free Company",
+        "Your Windows user name or IP address",
+    };
+
+    // Asked nicely, and only while nothing is being sent.
+    private void AskForLogging()
+    {
+        if (!Reporter.Available || config.SendReports || config.SendNpcNotes)
+            return;
+
+        var scale = ImGuiHelpers.GlobalScale;
+        var inset = 10f * scale;
+        ImGui.Spacing();
+        var at = ImGui.GetCursorScreenPos();
+        var width = ImGui.GetContentRegionAvail().X;
+        ImGui.Dummy(new Vector2(width, 4f * scale));
+        ImGui.Indent(inset);
+        ImGui.PushTextWrapPos(ImGui.GetCursorPosX() + width - (inset * 2f));
+        Row(FontAwesomeIcon.Heart, Theme.AccentText, "Could you help me out?");
+        ImGui.TextUnformatted("Please turn on logging, if you don't mind. It helps me fix bugs and the NPC lists.");
+        ImGui.Spacing();
+        ImGui.TextColored(Theme.Muted, "It doesn't save:");
+        foreach (var line in NotSaved)
+            Row(FontAwesomeIcon.Times, Theme.AccentText, line);
+        ImGui.Spacing();
+        ImGui.PushStyleColor(ImGuiCol.Text, Theme.Muted);
+        ImGui.TextUnformatted("It does save Lantern's log lines, NPC notes, the version and a random ID. You can turn it off in Settings.");
+        ImGui.PopStyleColor();
+        ImGui.PopTextWrapPos();
+        ImGui.Spacing();
+        if (Theme.Button("Turn on logging##welcomelogging", new Vector2(width - (inset * 2f), 0f), on: true))
+        {
+            config.SendReports = config.SendNpcNotes = true;
+            save();
+        }
+
+        ImGui.Unindent(inset);
+        ImGui.Dummy(new Vector2(width, 4f * scale));
+        ImGui.GetWindowDrawList().AddRect(at, new Vector2(at.X + width, ImGui.GetCursorScreenPos().Y),
+            ImGui.GetColorU32(Theme.AccentText), 8f * scale);
     }
 
     // The banner: the lantern under a few twinkling stars.
@@ -285,22 +267,18 @@ public sealed class WelcomeWindow
         return text + counted;
     }
 
-    // Lines about automated features, by heading; left out for those who keep automation off.
-    private static readonly System.Collections.Generic.HashSet<string> Automated = new()
-        { "Faster gathering", "Gathering skills", "Backup item", "Cordials", "Fishing", "Hand-off", "Hand-off parcel" };
-
-    // Only what the latest version added.
+    // Every release, the newest opened out; the rest open when clicked.
     private void DrawChanges()
     {
-        var newest = Changes[0];
         Title("Will-o-Lantern");
-        Centred($"What's new in {newest.Version}", Theme.Muted);
+        Centred("What's new", Theme.Muted);
         ImGui.Spacing();
         // Room is left for the title above and the three rows of buttons below.
         var room = ImGui.GetMainViewport().Size.Y - (220f * ImGuiHelpers.GlobalScale);
         if (ImGui.BeginChild("##changes", new Vector2(0f, Math.Min(changesTall, room))))
         {
-            Lines(Array.FindAll(newest.Lines, l => !config.NoAutomation || !Automated.Contains(l.Head)));
+            foreach (var release in Changelog.Releases)
+                Release(release, release.Version == Changelog.Releases[0].Version);
             changesTall = ImGui.GetCursorPosY();
         }
 
@@ -310,36 +288,47 @@ public sealed class WelcomeWindow
     // How tall the rows came out last time they were drawn.
     private float changesTall = 600f;
 
-    // Each change in its own soft row: an icon, a short heading, and a plain sentence under it.
-    private static void Lines((FontAwesomeIcon Icon, string Head, string Text)[] lines)
+    private void Release((string Version, string Date, (string Category, string[] Lines)[] Groups) release, bool newest)
     {
+        if (!ImGui.CollapsingHeader($"{release.Version}  \u2022  {release.Date}##release{release.Version}",
+                newest ? ImGuiTreeNodeFlags.DefaultOpen : ImGuiTreeNodeFlags.None))
+            return;
+
         var scale = ImGuiHelpers.GlobalScale;
-        foreach (var (icon, head, text) in lines)
+        if (Theme.SmallButton($"View on GitHub##gh{release.Version}"))
+            Dalamud.Utility.Util.OpenLink($"{UpdateChecker.Repository}/releases/tag/v{release.Version}");
+
+        foreach (var (category, all) in release.Groups)
         {
-            var width = ImGui.GetContentRegionAvail().X;
-            var inset = 38f * scale;
-            var wrap = width - inset - (10f * scale);
-            var line = ImGui.GetTextLineHeight();
-            var high = line + ImGui.CalcTextSize(text, false, wrap).Y + (14f * scale);
-            var at = ImGui.GetCursorScreenPos();
-            var after = ImGui.GetCursorPos();
+            var lines = all.Where(l => !config.NoAutomation || !l.StartsWith('*')).ToList();
+            if (lines.Count == 0)
+                continue;
 
-            var draw = ImGui.GetWindowDrawList();
-            draw.AddRectFilled(at, at + new Vector2(width, high), ImGui.GetColorU32(Theme.Field), 8f * scale);
-            using (Plugin.PluginInterface.UiBuilder.IconFontHandle.Push())
-            {
-                draw.AddText(new Vector2(at.X + (12f * scale), at.Y + ((high - ImGui.GetTextLineHeight()) / 2f)),
-                    ImGui.GetColorU32(Theme.AccentText), icon.ToIconString());
-            }
-
-            draw.AddText(at + new Vector2(inset, 6f * scale), ImGui.GetColorU32(Theme.AccentText), head);
-            ImGui.SetCursorPos(after + new Vector2(inset, (8f * scale) + line));
-            ImGui.PushTextWrapPos(after.X + inset + wrap);
-            ImGui.TextUnformatted(text);
-            ImGui.PopTextWrapPos();
-            ImGui.SetCursorPos(after);
-            ImGui.Dummy(new Vector2(width, high));
+            ImGui.Spacing();
+            ImGui.TextColored(Theme.AccentText, category);
+            foreach (var line in lines)
+                Line(line.TrimStart('*'), scale);
         }
+
+        ImGui.Spacing();
+    }
+
+    // One change in its own soft row.
+    private static void Line(string text, float scale)
+    {
+        var width = ImGui.GetContentRegionAvail().X;
+        var pad = new Vector2(10f * scale, 5f * scale);
+        var wrap = width - (pad.X * 2f);
+        var high = ImGui.CalcTextSize(text, false, wrap).Y + (pad.Y * 2f);
+        var at = ImGui.GetCursorScreenPos();
+        var after = ImGui.GetCursorPos();
+        ImGui.GetWindowDrawList().AddRectFilled(at, at + new Vector2(width, high), ImGui.GetColorU32(Theme.Field), 8f * scale);
+        ImGui.SetCursorPos(after + pad);
+        ImGui.PushTextWrapPos(after.X + pad.X + wrap);
+        ImGui.TextUnformatted(text);
+        ImGui.PopTextWrapPos();
+        ImGui.SetCursorPos(after);
+        ImGui.Dummy(new Vector2(width, high));
     }
 
     // An icon, then text that wraps beside it.
